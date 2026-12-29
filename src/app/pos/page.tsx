@@ -70,13 +70,13 @@ function PosWorkspace({
   const [barcodeInput, setBarcodeInput] = useState("");
 
   const [openShift, setOpenShift] = useState<{ id: string; opening_cash: number; opened_at: string } | null>(null);
-  const [openingCashInput, setOpeningCashInput] = useState("200000");
   const [shiftLoading, setShiftLoading] = useState(true);
 
   const [cart, setCart] = useState<CartItem[]>([]);
   const [holdTrxId, setHoldTrxId] = useState<string | null>(null);
   const [heldList, setHeldList] = useState<HeldTrx[]>([]);
   const [showHeldModal, setShowHeldModal] = useState(false);
+  const [showConfirmModal, setShowConfirmModal] = useState(false);
 
   const [paymentMethod, setPaymentMethod] = useState<"CASH" | "QRIS" | "CARD">("CASH");
   const [receivedCash, setReceivedCash] = useState("");
@@ -307,24 +307,6 @@ function PosWorkspace({
       ? receivedNum >= cartSummary.totalAmount
       : referenceNumber.trim().length > 0 && isOnline);
 
-  async function handleOpenShift(e: React.FormEvent) {
-    e.preventDefault();
-    setBannerError("");
-    const res = await fetch("/api/v1/shifts", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ openingCash: Number(openingCashInput || 0) }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setBannerError(data.message || "Gagal membuka shift");
-      return;
-    }
-    const sh = { id: data.id, opening_cash: data.openingCash, opened_at: data.openedAt };
-    setOpenShift(sh);
-    localStorage.setItem(OFFLINE_SHIFT_KEY, JSON.stringify(sh));
-  }
-
   async function handleHoldTransaction() {
     if (cart.length === 0 || !isOnline) return;
     setSubmitting(true);
@@ -371,7 +353,7 @@ function PosWorkspace({
   }
 
   async function handleCheckout() {
-    if (!canCheckout || !openShift) return;
+    if (!canCheckout) return;
     setSubmitting(true);
     setBannerError("");
     setBannerSuccess("");
@@ -380,6 +362,11 @@ function PosWorkspace({
     if (!isOnline) {
       if (paymentMethod !== "CASH") {
         setBannerError("Saat offline, hanya pembayaran tunai yang diizinkan.");
+        setSubmitting(false);
+        return;
+      }
+      if (!openShift) {
+        setBannerError("Sesi kasir offline belum tersedia. Hubungkan internet sekali untuk memuat sesi hari ini.");
         setSubmitting(false);
         return;
       }
@@ -436,6 +423,7 @@ function PosWorkspace({
       });
 
       setReceiptTrx(receiptSnapshot);
+      setShowConfirmModal(false);
       setCart([]);
       setReceivedCash("");
       setIdempotencyKey(crypto.randomUUID());
@@ -466,6 +454,7 @@ function PosWorkspace({
       }
 
       setReceiptTrx(data.transaction);
+      setShowConfirmModal(false);
       setCart([]);
       setHoldTrxId(null);
       setReceivedCash("");
@@ -474,6 +463,7 @@ function PosWorkspace({
       loadInitial();
       barcodeRef.current?.focus();
     } catch {
+      setShowConfirmModal(false);
       setBannerError("Koneksi terputus saat mengirim transaksi. Periksa status jaringan atau coba lagi.");
     } finally {
       setSubmitting(false);
@@ -481,45 +471,7 @@ function PosWorkspace({
   }
 
   if (shiftLoading) {
-    return <div className="py-12 text-center text-sm text-slate-500">Memeriksa status shift...</div>;
-  }
-
-  if (!openShift) {
-    return (
-      <div className="max-w-md mx-auto mt-10 bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
-        <div className="flex items-center gap-3 mb-4">
-          <div className="h-10 w-10 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center">
-            <Clock className="h-5 w-5" />
-          </div>
-          <div>
-            <h1 className="text-lg font-bold text-slate-900">Buka Shift Kasir</h1>
-            <p className="text-xs text-slate-500">Catat modal awal laci kas sebelum bertransaksi</p>
-          </div>
-        </div>
-        {bannerError && (
-          <div className="mb-3 p-3 rounded-lg bg-rose-50 text-rose-700 text-xs">{bannerError}</div>
-        )}
-        <form onSubmit={handleOpenShift} className="space-y-4">
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Modal Awal (Rp)</label>
-            <input
-              type="number"
-              min={0}
-              value={openingCashInput}
-              onChange={(e) => setOpeningCashInput(e.target.value)}
-              className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm font-semibold focus:ring-2 focus:ring-indigo-500 focus:outline-none"
-              required
-            />
-          </div>
-          <button
-            type="submit"
-            className="w-full py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-sm cursor-pointer"
-          >
-            Buka Shift &amp; Mulai Kasir
-          </button>
-        </form>
-      </div>
-    );
+    return <div className="py-12 text-center text-sm text-slate-500">Memuat layar kasir...</div>;
   }
 
   return (
@@ -554,9 +506,10 @@ function PosWorkspace({
           </button>
           <Link
             href="/shifts"
-            className="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800"
+            className="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 inline-flex items-center gap-1.5"
           >
-            Tutup Shift
+            <Clock className="h-3.5 w-3.5" />
+            Kas &amp; Rekap
           </Link>
         </div>
       </div>
@@ -708,11 +661,20 @@ function PosWorkspace({
                 <div key={product.id} className="px-4 py-3 flex items-center justify-between gap-3">
                   <div className="min-w-0 flex-1">
                     <div className="font-semibold text-sm text-slate-900 truncate">{product.name}</div>
-                    <div className="text-xs text-slate-500">
-                      {formatRupiah(calc.finalUnitPrice)} / {product.unit_name}
+                    <div className="text-xs text-slate-500 flex flex-wrap items-center gap-x-1.5">
                       {calc.discountPerUnit > 0 && (
-                        <span className="ml-1.5 text-rose-600 font-medium">
-                          (Diskon -{formatRupiah(calc.discountPerUnit)})
+                        <span className="line-through text-slate-400">
+                          {formatRupiah(calc.unitPrice)}
+                        </span>
+                      )}
+                      <span className={calc.discountPerUnit > 0 ? "text-indigo-700 font-semibold" : ""}>
+                        {formatRupiah(calc.finalUnitPrice)} / {product.unit_name}
+                      </span>
+                      {calc.discountPerUnit > 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 text-[10px] font-bold">
+                          -{product.discount_type === "PERCENT"
+                            ? `${product.discount_value}%`
+                            : formatRupiah(calc.discountPerUnit)}
                         </span>
                       )}
                     </div>
@@ -738,8 +700,15 @@ function PosWorkspace({
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
                   </div>
-                  <div className="w-24 text-right font-bold text-sm text-slate-900">
-                    {formatRupiah(calc.lineTotal)}
+                  <div className="w-24 text-right">
+                    {calc.lineDiscount > 0 && (
+                      <div className="text-[11px] line-through text-slate-400">
+                        {formatRupiah(calc.lineSubtotal)}
+                      </div>
+                    )}
+                    <div className="font-bold text-sm text-slate-900">
+                      {formatRupiah(calc.lineTotal)}
+                    </div>
                   </div>
                 </div>
               ))
@@ -867,7 +836,7 @@ function PosWorkspace({
             <button
               type="button"
               disabled={!canCheckout}
-              onClick={handleCheckout}
+              onClick={() => setShowConfirmModal(true)}
               className="w-full py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-base shadow-sm transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2"
             >
               {!isOnline && <WifiOff className="h-4 w-4" />}
@@ -880,6 +849,135 @@ function PosWorkspace({
           </div>
         </div>
       </div>
+
+      {/* Payment Confirmation Modal */}
+      {showConfirmModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 space-y-4 shadow-xl border border-slate-200">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div>
+                <h2 className="font-bold text-base text-slate-900">Konfirmasi Pembayaran</h2>
+                <p className="text-xs text-slate-500">
+                  Pastikan item, diskon, dan nominal pembayaran sudah sesuai
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => setShowConfirmModal(false)}
+                className="text-xs font-semibold text-slate-500 hover:text-slate-800 cursor-pointer disabled:opacity-40"
+              >
+                Tutup
+              </button>
+            </div>
+
+            {!isOnline && (
+              <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-center gap-2">
+                <WifiOff className="h-4 w-4 shrink-0" />
+                <span>Transaksi akan disimpan sebagai pembayaran tunai offline.</span>
+              </div>
+            )}
+
+            {/* Item Summary with Per-Item Discount */}
+            <div className="max-h-56 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-xl px-3">
+              {cartSummary.lines.map(({ product, qty, calc }) => (
+                <div key={product.id} className="py-2.5 flex items-start justify-between gap-3 text-xs">
+                  <div className="min-w-0 flex-1">
+                    <div className="font-semibold text-slate-900 truncate">{product.name}</div>
+                    <div className="text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-1.5">
+                      <span>{qty} x</span>
+                      {calc.discountPerUnit > 0 && (
+                        <span className="line-through text-slate-400">
+                          {formatRupiah(calc.unitPrice)}
+                        </span>
+                      )}
+                      <span className={calc.discountPerUnit > 0 ? "text-indigo-700 font-semibold" : ""}>
+                        {formatRupiah(calc.finalUnitPrice)}
+                      </span>
+                      {calc.discountPerUnit > 0 && (
+                        <span className="text-rose-600 font-semibold">
+                          (Diskon -{formatRupiah(calc.discountPerUnit)}/item)
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    {calc.lineDiscount > 0 && (
+                      <div className="text-[10px] line-through text-slate-400">
+                        {formatRupiah(calc.lineSubtotal)}
+                      </div>
+                    )}
+                    <div className="font-bold text-slate-900">{formatRupiah(calc.lineTotal)}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Totals & Payment Details */}
+            <div className="bg-slate-50 rounded-xl p-3.5 border border-slate-200 space-y-1.5 text-sm">
+              {cartSummary.totalDiscount > 0 && (
+                <>
+                  <div className="flex justify-between text-slate-600 text-xs">
+                    <span>Subtotal</span>
+                    <span>{formatRupiah(cartSummary.subtotal)}</span>
+                  </div>
+                  <div className="flex justify-between text-rose-600 font-semibold text-xs">
+                    <span>Total Diskon Item</span>
+                    <span>-{formatRupiah(cartSummary.totalDiscount)}</span>
+                  </div>
+                </>
+              )}
+              <div className="flex justify-between items-baseline pt-1 border-t border-slate-200">
+                <span className="font-bold text-slate-800">Total Bayar</span>
+                <span className="font-extrabold text-xl text-indigo-700">
+                  {formatRupiah(cartSummary.totalAmount)}
+                </span>
+              </div>
+              <div className="flex justify-between text-xs text-slate-600 pt-1">
+                <span>Metode Pembayaran</span>
+                <span className="font-bold text-slate-900">
+                  {paymentMethod === "CASH" ? "Tunai" : paymentMethod === "QRIS" ? "QRIS" : "Kartu"}
+                  {paymentMethod !== "CASH" && referenceNumber.trim()
+                    ? ` (Ref: ${referenceNumber.trim()})`
+                    : ""}
+                </span>
+              </div>
+              {paymentMethod === "CASH" && (
+                <>
+                  <div className="flex justify-between text-xs text-slate-600">
+                    <span>Uang Diterima</span>
+                    <span className="font-semibold text-slate-900">{formatRupiah(receivedNum)}</span>
+                  </div>
+                  <div className="flex justify-between text-xs">
+                    <span className="font-semibold text-slate-700">Kembalian</span>
+                    <span className="font-bold text-emerald-700">{formatRupiah(changeAmount)}</span>
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div className="flex gap-2 justify-end pt-1">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => setShowConfirmModal(false)}
+                className="px-4 py-2.5 rounded-xl border border-slate-300 text-sm font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-40"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={handleCheckout}
+                className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold shadow-sm cursor-pointer disabled:opacity-50 inline-flex items-center gap-2"
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                {submitting ? "Memproses..." : "Konfirmasi & Bayar"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Held Transactions Modal */}
       {showHeldModal && (

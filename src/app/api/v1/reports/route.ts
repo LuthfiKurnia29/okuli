@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth, getBusinessDate } from "@/lib/auth";
 import { getDb } from "@/lib/db";
+import { ensureDailySession, getDailyRecap } from "@/lib/daily-session";
 
 export async function GET(req: NextRequest) {
   const { user, errorResponse } = await requireAuth();
@@ -14,6 +15,7 @@ export async function GET(req: NextRequest) {
   const paymentMethod = searchParams.get("paymentMethod") || "";
 
   const db = await getDb();
+  await ensureDailySession(db, user, { ensureForUser: false });
 
   // Kasir can only see their own shift summary
   const effectiveCashierId = user.role === "KASIR" ? user.id : cashierId;
@@ -179,15 +181,30 @@ export async function GET(req: NextRequest) {
     .bind(...shiftParams)
     .all();
 
+  const dailyRecap = await getDailyRecap(db, user.branchId, {
+    startDate,
+    endDate,
+    cashierId: effectiveCashierId || undefined,
+    paymentMethod: paymentMethod || undefined,
+    categoryId: categoryId || undefined,
+  });
+
+  const totalIncome = dailyRecap.reduce((s, d) => s + d.totalIncome, 0);
+  const totalExpense = dailyRecap.reduce((s, d) => s + d.totalExpense, 0);
+
   return NextResponse.json({
     summary: {
       grossSales,
       totalRefunds,
       netSales,
+      totalIncome,
+      totalExpense,
+      netBalance: totalIncome - totalExpense,
       transactionCount: transactions.length,
       refundCount: approvedRefunds.length,
       lowStockCount: lowStockProducts.length,
     },
+    dailyRecap,
     transactions,
     approvedRefunds,
     bestSellers,

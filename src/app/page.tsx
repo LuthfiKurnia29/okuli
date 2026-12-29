@@ -176,29 +176,25 @@ function DashboardContent({ user }: { user: SessionUser }) {
 
         <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs">
           <div className="flex items-center justify-between text-slate-500 text-xs font-semibold uppercase">
-            <span>Status Shift Anda</span>
+            <span>Sesi Kasir Harian</span>
             <Clock className="h-4 w-4 text-slate-500" />
           </div>
           {user.role === "ADMIN_GUDANG" ? (
             <>
               <div className="mt-2 text-lg font-bold text-slate-900">Mode Gudang</div>
-              <div className="mt-1 text-xs text-slate-500">Fokus stok & pembelian</div>
-            </>
-          ) : openShift ? (
-            <>
-              <div className="mt-2 text-lg font-bold text-emerald-700 inline-flex items-center gap-1.5">
-                <CheckCircle2 className="h-4 w-4" /> Shift Terbuka
-              </div>
-              <div className="mt-1 text-xs text-slate-500">
-                Modal: {formatRupiah(openShift.opening_cash)}
-              </div>
+              <div className="mt-1 text-xs text-slate-500">Fokus stok &amp; pembelian</div>
             </>
           ) : (
             <>
-              <div className="mt-2 text-lg font-bold text-amber-700">Belum Buka Shift</div>
-              <Link href="/shifts" className="mt-1 text-xs text-indigo-600 font-semibold hover:underline inline-block">
-                Buka Shift Sekarang &rarr;
-              </Link>
+              <div className="mt-2 text-lg font-bold text-emerald-700 inline-flex items-center gap-1.5">
+                <CheckCircle2 className="h-4 w-4" /> Aktif Otomatis
+              </div>
+              <div className="mt-1 text-xs text-slate-500">
+                {openShift ? "Rekap otomatis saat berganti hari" : "Siap digunakan di POS"} &middot;{" "}
+                <Link href="/shifts" className="text-indigo-600 font-semibold hover:underline">
+                  Lihat Rekap
+                </Link>
+              </div>
             </>
           )}
         </div>

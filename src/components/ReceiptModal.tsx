@@ -123,13 +123,25 @@ export function ReceiptModal({
                   <div className="font-semibold">{item.product_name}</div>
                   <div className="flex justify-between text-[11px]">
                     <span>
-                      {item.qty} x {formatRupiah(item.unit_price)}
+                      {item.qty} x{" "}
+                      {item.discount_per_unit > 0 ? (
+                        <>
+                          <span className="line-through text-slate-400">
+                            {formatRupiah(item.unit_price)}
+                          </span>{" "}
+                          <span className="font-semibold">
+                            {formatRupiah(item.final_unit_price)}
+                          </span>
+                        </>
+                      ) : (
+                        formatRupiah(item.unit_price)
+                      )}
                     </span>
                     <span>{formatRupiah(item.line_total)}</span>
                   </div>
                   {item.discount_per_unit > 0 && (
                     <div className="text-[10px] text-slate-600">
-                      Diskon: -{formatRupiah(item.discount_per_unit)}/unit
+                      Diskon: -{formatRupiah(item.discount_per_unit)}/unit (Total -{formatRupiah(item.discount_per_unit * item.qty)})
                     </div>
                   )}
                 </div>

@@ -11,6 +11,7 @@ import {
   Boxes,
   Truck,
   BarChart3,
+  Database,
   Settings,
   LogOut,
   Wifi,
@@ -31,11 +32,12 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard, roles: ["OWNER", "ADMIN_GUDANG", "KASIR"] },
   { href: "/pos", label: "Kasir (POS)", icon: ShoppingCart, roles: ["OWNER", "KASIR"] },
-  { href: "/shifts", label: "Shift & Refund", icon: Clock, roles: ["OWNER", "KASIR"] },
+  { href: "/shifts", label: "Kas & Rekap", icon: Clock, roles: ["OWNER", "KASIR"] },
   { href: "/products", label: "Produk & Diskon", icon: Package, roles: ["OWNER", "ADMIN_GUDANG", "KASIR"] },
   { href: "/inventory", label: "Stok & Opname", icon: Boxes, roles: ["OWNER", "ADMIN_GUDANG", "KASIR"] },
   { href: "/purchasing", label: "Supplier & PO", icon: Truck, roles: ["OWNER", "ADMIN_GUDANG"] },
   { href: "/reports", label: "Laporan", icon: BarChart3, roles: ["OWNER", "ADMIN_GUDANG", "KASIR"] },
+  { href: "/master", label: "Data Master", icon: Database, roles: ["OWNER", "ADMIN_GUDANG"] },
   { href: "/settings", label: "Pengaturan", icon: Settings, roles: ["OWNER"] },
 ];
 

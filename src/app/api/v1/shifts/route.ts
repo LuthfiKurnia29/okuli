@@ -1,8 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { requireAuth } from "@/lib/auth";
+import { requireAuth, getBusinessDate } from "@/lib/auth";
 import { getDb, newId, nowIso } from "@/lib/db";
 import { logAudit } from "@/lib/audit";
+import { ensureDailySession, getDailyRecap } from "@/lib/daily-session";
+
+function shiftDateDaysAgo(days: number): string {
+  const d = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+  return getBusinessDate(d.toISOString());
+}
 
 export async function GET(req: NextRequest) {
   const { user, errorResponse } = await requireAuth();
@@ -10,8 +16,15 @@ export async function GET(req: NextRequest) {
 
   const { searchParams } = new URL(req.url);
   const scope = searchParams.get("scope") || "mine";
+  const today = getBusinessDate();
+  const startDate = searchParams.get("startDate") || shiftDateDaysAgo(30);
+  const endDate = searchParams.get("endDate") || today;
 
   const db = await getDb();
+  const openShift = await ensureDailySession(db, user, {
+    ensureForUser: user.role === "KASIR" || user.role === "OWNER",
+  });
+
   if (scope === "all" && user.role === "OWNER") {
     const { results: shifts } = await db
       .prepare(
@@ -24,26 +37,11 @@ export async function GET(req: NextRequest) {
       )
       .bind(user.branchId)
       .all();
-    return NextResponse.json({ shifts });
+    const dailyRecap = await getDailyRecap(db, user.branchId, { startDate, endDate });
+    return NextResponse.json({ shifts, dailyRecap, todayDate: today });
   }
 
-  const [openShift, recentShiftsRes] = await Promise.all([
-    db
-      .prepare(
-        `SELECT id, branch_id, cashier_id, status, opening_cash, opened_at
-         FROM shifts
-         WHERE branch_id = ? AND cashier_id = ? AND status = 'OPEN'
-         ORDER BY opened_at DESC LIMIT 1`
-      )
-      .bind(user.branchId, user.id)
-      .first<{
-        id: string;
-        branch_id: string;
-        cashier_id: string;
-        status: string;
-        opening_cash: number;
-        opened_at: string;
-      }>(),
+  const [recentShiftsRes, dailyRecap] = await Promise.all([
     db
       .prepare(
         `SELECT id, branch_id, cashier_id, status, opening_cash, expected_cash,
@@ -55,6 +53,11 @@ export async function GET(req: NextRequest) {
       )
       .bind(user.branchId, user.id)
       .all(),
+    getDailyRecap(db, user.branchId, {
+      startDate,
+      endDate,
+      cashierId: user.role === "KASIR" ? user.id : undefined,
+    }),
   ]);
 
   let cashMovements: unknown[] = [];
@@ -66,40 +69,55 @@ export async function GET(req: NextRequest) {
     cashMovements = movRes.results;
   }
 
+  const todayRecap = dailyRecap.find((r) => r.date === today) ?? {
+    date: today,
+    transactionCount: 0,
+    cashSales: 0,
+    qrisSales: 0,
+    cardSales: 0,
+    grossSales: 0,
+    cashIn: 0,
+    totalIncome: 0,
+    cashOut: 0,
+    totalRefunds: 0,
+    totalExpense: 0,
+    netBalance: 0,
+    status: "BERJALAN" as const,
+  };
+
   return NextResponse.json({
     openShift: openShift ?? null,
+    todayDate: today,
+    todayRecap,
+    dailyRecap,
     cashMovements,
     recentShifts: recentShiftsRes.results,
   });
 }
 
 const openShiftSchema = z.object({
-  openingCash: z.number().int().min(0),
+  openingCash: z.number().int().min(0).default(0),
 });
 
 export async function POST(req: NextRequest) {
   const { user, errorResponse } = await requireAuth(["KASIR", "OWNER"]);
   if (errorResponse || !user) return errorResponse;
 
-  const body = await req.json();
+  const body = await req.json().catch(() => ({}));
   const parsed = openShiftSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
-      { error: "VALIDATION_ERROR", message: "Modal awal harus bilangan bulat >= 0" },
+      { error: "VALIDATION_ERROR", message: "Data sesi tidak valid" },
       { status: 400 }
     );
   }
 
   const db = await getDb();
-  const existingOpen = await db
-    .prepare(`SELECT id FROM shifts WHERE branch_id = ? AND cashier_id = ? AND status = 'OPEN'`)
-    .bind(user.branchId, user.id)
-    .first();
-
-  if (existingOpen) {
+  const active = await ensureDailySession(db, user, { ensureForUser: true });
+  if (active) {
     return NextResponse.json(
-      { error: "SHIFT_ALREADY_OPEN", message: "Anda masih memiliki shift yang terbuka" },
-      { status: 409 }
+      { id: active.id, openingCash: active.opening_cash, openedAt: active.opened_at },
+      { status: 200 }
     );
   }
 
@@ -109,19 +127,19 @@ export async function POST(req: NextRequest) {
     .prepare(
       `INSERT INTO shifts (
         id, branch_id, cashier_id, status, opening_cash, opened_at, created_at, updated_at
-      ) VALUES (?, ?, ?, 'OPEN', ?, ?, ?, ?)`
+      ) VALUES (?, ?, ?, 'OPEN', 0, ?, ?, ?)`
     )
-    .bind(id, user.branchId, user.id, parsed.data.openingCash, now, now, now)
+    .bind(id, user.branchId, user.id, now, now, now)
     .run();
 
   await logAudit(db, {
     branchId: user.branchId,
     actorId: user.id,
-    action: "SHIFT_OPENED",
+    action: "SHIFT_AUTO_OPENED",
     entityType: "SHIFT",
     entityId: id,
-    newValues: { openingCash: parsed.data.openingCash },
+    newValues: { openingCash: 0 },
   });
 
-  return NextResponse.json({ id, openingCash: parsed.data.openingCash, openedAt: now }, { status: 201 });
+  return NextResponse.json({ id, openingCash: 0, openedAt: now }, { status: 201 });
 }

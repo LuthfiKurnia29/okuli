@@ -14,15 +14,35 @@ function todayJakarta(): string {
   }).format(new Date());
 }
 
+interface DailyRecapRow {
+  date: string;
+  transactionCount: number;
+  cashSales: number;
+  qrisSales: number;
+  cardSales: number;
+  grossSales: number;
+  cashIn: number;
+  totalIncome: number;
+  cashOut: number;
+  totalRefunds: number;
+  totalExpense: number;
+  netBalance: number;
+  status: "BERJALAN" | "TERTUTUP_OTOMATIS";
+}
+
 interface ReportResponse {
   summary: {
     grossSales: number;
     totalRefunds: number;
     netSales: number;
+    totalIncome: number;
+    totalExpense: number;
+    netBalance: number;
     transactionCount: number;
     refundCount: number;
     lowStockCount: number;
   };
+  dailyRecap: DailyRecapRow[];
   transactions: Array<{
     id: string;
     receipt_number: string;
@@ -206,6 +226,80 @@ function ReportsContent({ user }: { user: SessionUser }) {
             </div>
           </div>
 
+          {/* Automatic Daily Income & Expense Recap */}
+          <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-xs">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-2">
+              <span className="font-bold text-sm text-slate-900">
+                Rekapan Pemasukan &amp; Pengeluaran Harian (Otomatis)
+              </span>
+              <span className="text-xs text-slate-500">
+                Otomatis dirangkum setiap pergantian hari (WIB)
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left">
+                <thead className="bg-slate-50 text-xs text-slate-600 uppercase">
+                  <tr>
+                    <th className="px-4 py-3">Tanggal</th>
+                    <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3 text-right">Trx</th>
+                    <th className="px-4 py-3 text-right">Penjualan</th>
+                    <th className="px-4 py-3 text-right">Kas Masuk</th>
+                    <th className="px-4 py-3 text-right">Total Pemasukan</th>
+                    <th className="px-4 py-3 text-right">Kas Keluar</th>
+                    <th className="px-4 py-3 text-right">Refund</th>
+                    <th className="px-4 py-3 text-right">Total Pengeluaran</th>
+                    <th className="px-4 py-3 text-right">Saldo Bersih</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {report.dailyRecap.length === 0 ? (
+                    <tr>
+                      <td colSpan={10} className="px-4 py-6 text-center text-slate-500 text-sm">
+                        Belum ada data pemasukan atau pengeluaran pada rentang tanggal ini.
+                      </td>
+                    </tr>
+                  ) : (
+                    report.dailyRecap.map((d) => (
+                      <tr key={d.date} className="hover:bg-slate-50">
+                        <td className="px-4 py-3 font-semibold text-slate-900 whitespace-nowrap">{d.date}</td>
+                        <td className="px-4 py-3">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                              d.status === "BERJALAN"
+                                ? "bg-indigo-100 text-indigo-800"
+                                : "bg-emerald-100 text-emerald-800"
+                            }`}
+                          >
+                            {d.status === "BERJALAN" ? "Hari Ini" : "Rekap Otomatis"}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 text-right">{d.transactionCount}</td>
+                        <td className="px-4 py-3 text-right">{formatRupiah(d.grossSales)}</td>
+                        <td className="px-4 py-3 text-right">{formatRupiah(d.cashIn)}</td>
+                        <td className="px-4 py-3 text-right font-bold text-emerald-700">
+                          {formatRupiah(d.totalIncome)}
+                        </td>
+                        <td className="px-4 py-3 text-right">{formatRupiah(d.cashOut)}</td>
+                        <td className="px-4 py-3 text-right">{formatRupiah(d.totalRefunds)}</td>
+                        <td className="px-4 py-3 text-right font-bold text-rose-700">
+                          {formatRupiah(d.totalExpense)}
+                        </td>
+                        <td
+                          className={`px-4 py-3 text-right font-extrabold ${
+                            d.netBalance >= 0 ? "text-slate-900" : "text-rose-700"
+                          }`}
+                        >
+                          {formatRupiah(d.netBalance)}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-xs">
               <div className="px-5 py-3.5 border-b border-slate-200 font-bold text-sm text-slate-900 flex items-center gap-2">
@@ -233,14 +327,14 @@ function ReportsContent({ user }: { user: SessionUser }) {
 
             <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-xs">
               <div className="px-5 py-3.5 border-b border-slate-200 font-bold text-sm text-slate-900">
-                Laporan Shift &amp; Selisih Kas
+                Laporan Sesi Harian Kasir
               </div>
               <table className="w-full text-sm text-left">
                 <thead className="bg-slate-50 text-xs text-slate-600">
                   <tr>
                     <th className="px-4 py-2.5">Kasir</th>
                     <th className="px-4 py-2.5">Status</th>
-                    <th className="px-4 py-2.5 text-right">Selisih</th>
+                    <th className="px-4 py-2.5 text-right">Saldo Kas</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -250,13 +344,11 @@ function ReportsContent({ user }: { user: SessionUser }) {
                         <div className="font-medium">{s.cashier_name}</div>
                         <div className="text-[11px] text-slate-500">{formatDateTime(s.opened_at)}</div>
                       </td>
-                      <td className="px-4 py-2.5 text-xs font-bold">{s.status}</td>
-                      <td
-                        className={`px-4 py-2.5 text-right font-bold ${
-                          (s.cash_variance ?? 0) === 0 ? "text-emerald-700" : "text-rose-700"
-                        }`}
-                      >
-                        {s.cash_variance !== null ? formatRupiah(s.cash_variance) : "-"}
+                      <td className="px-4 py-2.5 text-xs font-bold">
+                        {s.status === "OPEN" ? "BERJALAN" : "TEREKAP"}
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-bold text-slate-900">
+                        {s.expected_cash !== null ? formatRupiah(s.expected_cash) : "-"}
                       </td>
                     </tr>
                   ))}

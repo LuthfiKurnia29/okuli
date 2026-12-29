@@ -2,14 +2,16 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import {
-  Clock,
+  CalendarDays,
   DollarSign,
   RotateCcw,
   CheckCircle2,
   XCircle,
   AlertCircle,
   Printer,
-  Lock,
+  TrendingUp,
+  TrendingDown,
+  Wallet,
 } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { ReceiptModal, ReceiptTransaction } from "@/components/ReceiptModal";
@@ -26,6 +28,22 @@ interface ShiftRow {
   opened_at: string;
   closed_at: string | null;
   cashier_name?: string;
+}
+
+interface DailyRecapRow {
+  date: string;
+  transactionCount: number;
+  cashSales: number;
+  qrisSales: number;
+  cardSales: number;
+  grossSales: number;
+  cashIn: number;
+  totalIncome: number;
+  cashOut: number;
+  totalRefunds: number;
+  totalExpense: number;
+  netBalance: number;
+  status: "BERJALAN" | "TERTUTUP_OTOMATIS";
 }
 
 interface RefundRow {
@@ -66,26 +84,19 @@ interface TrxRow extends ReceiptTransaction {
 
 function ShiftsContent({ user }: { user: SessionUser }) {
   const [openShift, setOpenShift] = useState<ShiftRow | null>(null);
+  const [todayDate, setTodayDate] = useState("");
+  const [todayRecap, setTodayRecap] = useState<DailyRecapRow | null>(null);
+  const [dailyRecap, setDailyRecap] = useState<DailyRecapRow[]>([]);
   const [cashMovements, setCashMovements] = useState<
     Array<{ id: string; type: string; amount: number; note: string; created_at: string }>
   >([]);
-  const [recentShifts, setRecentShifts] = useState<ShiftRow[]>([]);
   const [transactions, setTransactions] = useState<TrxRow[]>([]);
   const [refunds, setRefunds] = useState<RefundRow[]>([]);
   const [loading, setLoading] = useState(true);
 
-  const [openingCash, setOpeningCash] = useState("200000");
-  const [cmType, setCmType] = useState<"CASH_IN" | "CASH_OUT">("CASH_IN");
+  const [cmType, setCmType] = useState<"CASH_IN" | "CASH_OUT">("CASH_OUT");
   const [cmAmount, setCmAmount] = useState("");
   const [cmNote, setCmNote] = useState("");
-
-  const [actualCash, setActualCash] = useState("");
-  const [varianceNote, setVarianceNote] = useState("");
-  const [closeResult, setCloseResult] = useState<{
-    expectedCash: number;
-    actualCash: number;
-    cashVariance: number;
-  } | null>(null);
 
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
@@ -107,8 +118,10 @@ function ShiftsContent({ user }: { user: SessionUser }) {
       if (shRes.ok) {
         const s = await shRes.json();
         setOpenShift(s.openShift);
+        setTodayDate(s.todayDate || "");
+        setTodayRecap(s.todayRecap || null);
+        setDailyRecap(s.dailyRecap || []);
         setCashMovements(s.cashMovements || []);
-        setRecentShifts(s.recentShifts || []);
       }
       if (trxRes.ok) {
         const t = await trxRes.json();
@@ -126,27 +139,11 @@ function ShiftsContent({ user }: { user: SessionUser }) {
     load();
   }, [load]);
 
-  async function handleOpenShift(e: React.FormEvent) {
-    e.preventDefault();
-    setError("");
-    const res = await fetch("/api/v1/shifts", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ openingCash: Number(openingCash || 0) }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setError(data.message || "Gagal membuka shift");
-      return;
-    }
-    setSuccess("Shift berhasil dibuka.");
-    load();
-  }
-
   async function handleCashMovement(e: React.FormEvent) {
     e.preventDefault();
     if (!openShift) return;
     setError("");
+    setSuccess("");
     const res = await fetch(`/api/v1/shifts/${openShift.id}/cash-movements`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -159,37 +156,7 @@ function ShiftsContent({ user }: { user: SessionUser }) {
     }
     setCmAmount("");
     setCmNote("");
-    setSuccess("Mutasi kas shift tercatat.");
-    load();
-  }
-
-  async function handleCloseShift(e: React.FormEvent) {
-    e.preventDefault();
-    if (!openShift) return;
-    setError("");
-    setSuccess("");
-
-    const rawOffline = localStorage.getItem("okuli_offline_queue");
-    const unsyncedCount = rawOffline ? JSON.parse(rawOffline).length : 0;
-
-    const res = await fetch(`/api/v1/shifts/${openShift.id}/close`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        actualCash: Number(actualCash || 0),
-        varianceNote: varianceNote.trim() || null,
-        clientUnsyncedCount: unsyncedCount,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setError(data.message || "Gagal menutup shift");
-      return;
-    }
-    setCloseResult(data.summary);
-    setActualCash("");
-    setVarianceNote("");
-    setSuccess("Shift berhasil ditutup dan dikunci.");
+    setSuccess(cmType === "CASH_IN" ? "Pemasukan kas tercatat." : "Pengeluaran kas tercatat.");
     load();
   }
 
@@ -256,13 +223,23 @@ function ShiftsContent({ user }: { user: SessionUser }) {
     load();
   }
 
-  if (loading) return <div className="py-12 text-center text-sm text-slate-500">Memuat data shift...</div>;
+  if (loading) return <div className="py-12 text-center text-sm text-slate-500">Memuat data kas &amp; rekap harian...</div>;
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-slate-900">Shift Kasir &amp; Void / Refund</h1>
-        <p className="text-sm text-slate-500">Kelola modal awal, kas masuk/keluar, tutup shift buta, dan koreksi transaksi.</p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900">Kas &amp; Rekapan Harian Otomatis</h1>
+          <p className="text-sm text-slate-500">
+            POS berjalan langsung tanpa modal awal. Pemasukan &amp; pengeluaran direkap otomatis setiap berganti hari (WIB).
+          </p>
+        </div>
+        {todayDate && (
+          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-800 text-xs font-semibold">
+            <CalendarDays className="h-3.5 w-3.5" />
+            Sesi Aktif: {todayDate}
+          </span>
+        )}
       </div>
 
       {error && (
@@ -278,164 +255,203 @@ function ShiftsContent({ user }: { user: SessionUser }) {
         </div>
       )}
 
-      {closeResult && (
-        <div className="p-5 rounded-xl bg-indigo-50 border border-indigo-200 space-y-2">
-          <h3 className="font-bold text-indigo-900 text-sm">Ringkasan Penutupan Shift</h3>
-          <div className="grid grid-cols-3 gap-4 text-sm">
-            <div>
-              <div className="text-xs text-indigo-700">Kas Seharusnya</div>
-              <div className="font-bold text-slate-900">{formatRupiah(closeResult.expectedCash)}</div>
-            </div>
-            <div>
-              <div className="text-xs text-indigo-700">Uang Fisik</div>
-              <div className="font-bold text-slate-900">{formatRupiah(closeResult.actualCash)}</div>
-            </div>
-            <div>
-              <div className="text-xs text-indigo-700">Selisih</div>
-              <div
-                className={`font-bold ${
-                  closeResult.cashVariance === 0 ? "text-emerald-700" : "text-rose-700"
-                }`}
-              >
-                {formatRupiah(closeResult.cashVariance)}
-              </div>
-            </div>
+      {/* Today's Live Summary Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs">
+          <div className="flex items-center justify-between text-xs font-semibold text-slate-500 uppercase">
+            <span>Pemasukan Hari Ini</span>
+            <TrendingUp className="h-4 w-4 text-emerald-600" />
+          </div>
+          <div className="mt-2 text-2xl font-bold text-emerald-700">
+            {formatRupiah(todayRecap?.totalIncome ?? 0)}
+          </div>
+          <div className="mt-1 text-xs text-slate-500">
+            Penjualan: {formatRupiah(todayRecap?.grossSales ?? 0)} &middot; Kas Masuk:{" "}
+            {formatRupiah(todayRecap?.cashIn ?? 0)}
           </div>
         </div>
-      )}
 
-      {/* Open / Close Shift Section */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {!openShift ? (
-          <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs space-y-4">
-            <div className="flex items-center gap-2 font-bold text-slate-900">
-              <Clock className="h-4 w-4 text-indigo-600" />
-              <span>Buka Shift Baru</span>
-            </div>
-            <form onSubmit={handleOpenShift} className="space-y-3">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Modal Awal (Rp)</label>
-                <input
-                  type="number"
-                  min={0}
-                  value={openingCash}
-                  onChange={(e) => setOpeningCash(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
-                  required
-                />
-              </div>
-              <button
-                type="submit"
-                className="px-4 py-2 rounded-lg bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 cursor-pointer"
-              >
-                Buka Shift
-              </button>
-            </form>
+        <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs">
+          <div className="flex items-center justify-between text-xs font-semibold text-slate-500 uppercase">
+            <span>Pengeluaran Hari Ini</span>
+            <TrendingDown className="h-4 w-4 text-rose-600" />
           </div>
-        ) : (
-          <>
-            <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs space-y-4">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2 font-bold text-slate-900">
-                  <DollarSign className="h-4 w-4 text-emerald-600" />
-                  <span>Kas Masuk / Keluar Shift Aktif</span>
-                </div>
-                <span className="text-xs px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-semibold">
-                  Modal: {formatRupiah(openShift.opening_cash)}
-                </span>
-              </div>
-              <form onSubmit={handleCashMovement} className="space-y-3">
-                <div className="grid grid-cols-2 gap-2">
-                  <select
-                    value={cmType}
-                    onChange={(e) => setCmType(e.target.value as "CASH_IN" | "CASH_OUT")}
-                    className="px-3 py-2 rounded-lg border border-slate-300 text-sm"
-                  >
-                    <option value="CASH_IN">Kas Masuk</option>
-                    <option value="CASH_OUT">Kas Keluar</option>
-                  </select>
-                  <input
-                    type="number"
-                    min={1}
-                    placeholder="Nominal (Rp)"
-                    value={cmAmount}
-                    onChange={(e) => setCmAmount(e.target.value)}
-                    className="px-3 py-2 rounded-lg border border-slate-300 text-sm"
-                    required
-                  />
-                </div>
-                <input
-                  type="text"
-                  placeholder="Keterangan (misal: Beli plastik / Tambah uang receh)"
-                  value={cmNote}
-                  onChange={(e) => setCmNote(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
-                  required
-                />
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-lg bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 cursor-pointer"
-                >
-                  Simpan Mutasi Kas
-                </button>
-              </form>
-              {cashMovements.length > 0 && (
-                <div className="pt-2 border-t border-slate-100 space-y-1 max-h-36 overflow-y-auto text-xs">
-                  {cashMovements.map((m) => (
-                    <div key={m.id} className="flex justify-between text-slate-600">
-                      <span>
-                        {m.type === "CASH_IN" ? "[Masuk]" : "[Keluar]"} {m.note}
-                      </span>
-                      <span className="font-semibold">{formatRupiah(m.amount)}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
+          <div className="mt-2 text-2xl font-bold text-rose-700">
+            {formatRupiah(todayRecap?.totalExpense ?? 0)}
+          </div>
+          <div className="mt-1 text-xs text-slate-500">
+            Kas Keluar: {formatRupiah(todayRecap?.cashOut ?? 0)} &middot; Refund:{" "}
+            {formatRupiah(todayRecap?.totalRefunds ?? 0)}
+          </div>
+        </div>
 
-            <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs space-y-4">
-              <div className="flex items-center gap-2 font-bold text-slate-900">
-                <Lock className="h-4 w-4 text-rose-600" />
-                <span>Tutup Shift (Blind Close)</span>
-              </div>
-              <p className="text-xs text-slate-500">
-                Hitung uang fisik di laci kas dan masukkan jumlahnya. Angka kas seharusnya akan ditampilkan setelah Anda mengirim form ini.
-              </p>
-              <form onSubmit={handleCloseShift} className="space-y-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Uang Fisik di Laci (Rp)</label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={actualCash}
-                    onChange={(e) => setActualCash(e.target.value)}
-                    placeholder="Masukkan total uang fisik"
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm font-bold"
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Catatan Selisih (Wajib bila ada selisih)
-                  </label>
-                  <input
-                    type="text"
-                    value={varianceNote}
-                    onChange={(e) => setVarianceNote(e.target.value)}
-                    placeholder="Jelaskan bila kas fisik berbeda"
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-lg bg-rose-600 text-white text-sm font-semibold hover:bg-rose-700 cursor-pointer"
-                >
-                  Tutup &amp; Kunci Shift
-                </button>
-              </form>
+        <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs">
+          <div className="flex items-center justify-between text-xs font-semibold text-slate-500 uppercase">
+            <span>Saldo Bersih Hari Ini</span>
+            <Wallet className="h-4 w-4 text-indigo-600" />
+          </div>
+          <div
+            className={`mt-2 text-2xl font-bold ${
+              (todayRecap?.netBalance ?? 0) >= 0 ? "text-slate-900" : "text-rose-700"
+            }`}
+          >
+            {formatRupiah(todayRecap?.netBalance ?? 0)}
+          </div>
+          <div className="mt-1 text-xs text-slate-500">
+            {todayRecap?.transactionCount ?? 0} transaksi &middot; Tanpa modal awal
+          </div>
+        </div>
+      </div>
+
+      {/* Cash In / Out Today */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs space-y-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 font-bold text-slate-900">
+              <DollarSign className="h-4 w-4 text-emerald-600" />
+              <span>Catat Pemasukan / Pengeluaran Kas</span>
             </div>
-          </>
-        )}
+            <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-semibold">
+              Aktif Otomatis
+            </span>
+          </div>
+          <form onSubmit={handleCashMovement} className="space-y-3">
+            <div className="grid grid-cols-2 gap-2">
+              <select
+                value={cmType}
+                onChange={(e) => setCmType(e.target.value as "CASH_IN" | "CASH_OUT")}
+                className="px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+              >
+                <option value="CASH_OUT">Pengeluaran (Kas Keluar)</option>
+                <option value="CASH_IN">Pemasukan (Kas Masuk)</option>
+              </select>
+              <input
+                type="number"
+                min={1}
+                placeholder="Nominal (Rp)"
+                value={cmAmount}
+                onChange={(e) => setCmAmount(e.target.value)}
+                className="px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                required
+              />
+            </div>
+            <input
+              type="text"
+              placeholder="Keterangan (misal: Beli plastik / Bayar listrik / Pemasukan tambahan)"
+              value={cmNote}
+              onChange={(e) => setCmNote(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+              required
+            />
+            <button
+              type="submit"
+              className="px-4 py-2 rounded-lg bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 cursor-pointer"
+            >
+              Simpan Catatan Kas
+            </button>
+          </form>
+        </div>
+
+        <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs space-y-3">
+          <div className="font-bold text-slate-900 text-sm">Catatan Kas Masuk / Keluar Hari Ini</div>
+          {cashMovements.length === 0 ? (
+            <div className="py-8 text-center text-sm text-slate-400">
+              Belum ada catatan kas masuk atau keluar tambahan hari ini.
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100 max-h-56 overflow-y-auto text-sm">
+              {cashMovements.map((m) => (
+                <div key={m.id} className="py-2.5 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-medium text-slate-800 truncate">{m.note}</div>
+                    <div className="text-[11px] text-slate-500">{formatDateTime(m.created_at)}</div>
+                  </div>
+                  <span
+                    className={`font-bold shrink-0 ${
+                      m.type === "CASH_IN" ? "text-emerald-700" : "text-rose-700"
+                    }`}
+                  >
+                    {m.type === "CASH_IN" ? "+" : "-"}
+                    {formatRupiah(m.amount)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Automatic Daily Recap Table */}
+      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-xs">
+        <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+          <div className="font-bold text-sm text-slate-900 flex items-center gap-2">
+            <CalendarDays className="h-4 w-4 text-indigo-600" />
+            <span>Rekapan Pemasukan &amp; Pengeluaran Per Hari (30 Hari Terakhir)</span>
+          </div>
+          <span className="text-xs text-slate-500">Rekap otomatis setiap pergantian hari</span>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm text-left">
+            <thead className="bg-slate-50 text-xs text-slate-600 uppercase">
+              <tr>
+                <th className="px-4 py-3">Tanggal</th>
+                <th className="px-4 py-3">Status</th>
+                <th className="px-4 py-3 text-right">Trx</th>
+                <th className="px-4 py-3 text-right">Penjualan</th>
+                <th className="px-4 py-3 text-right">Kas Masuk</th>
+                <th className="px-4 py-3 text-right">Total Pemasukan</th>
+                <th className="px-4 py-3 text-right">Kas Keluar</th>
+                <th className="px-4 py-3 text-right">Refund</th>
+                <th className="px-4 py-3 text-right">Total Pengeluaran</th>
+                <th className="px-4 py-3 text-right">Saldo Bersih</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {dailyRecap.length === 0 ? (
+                <tr>
+                  <td colSpan={10} className="px-4 py-6 text-center text-slate-500 text-sm">
+                    Belum ada rekapan harian. Transaksi dan catatan kas akan muncul otomatis di sini.
+                  </td>
+                </tr>
+              ) : (
+                dailyRecap.map((d) => (
+                  <tr key={d.date} className="hover:bg-slate-50">
+                    <td className="px-4 py-3 font-semibold text-slate-900 whitespace-nowrap">{d.date}</td>
+                    <td className="px-4 py-3">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                          d.status === "BERJALAN"
+                            ? "bg-indigo-100 text-indigo-800"
+                            : "bg-emerald-100 text-emerald-800"
+                        }`}
+                      >
+                        {d.status === "BERJALAN" ? "Hari Ini" : "Rekap Otomatis"}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-right">{d.transactionCount}</td>
+                    <td className="px-4 py-3 text-right">{formatRupiah(d.grossSales)}</td>
+                    <td className="px-4 py-3 text-right">{formatRupiah(d.cashIn)}</td>
+                    <td className="px-4 py-3 text-right font-bold text-emerald-700">
+                      {formatRupiah(d.totalIncome)}
+                    </td>
+                    <td className="px-4 py-3 text-right">{formatRupiah(d.cashOut)}</td>
+                    <td className="px-4 py-3 text-right">{formatRupiah(d.totalRefunds)}</td>
+                    <td className="px-4 py-3 text-right font-bold text-rose-700">
+                      {formatRupiah(d.totalExpense)}
+                    </td>
+                    <td
+                      className={`px-4 py-3 text-right font-extrabold ${
+                        d.netBalance >= 0 ? "text-slate-900" : "text-rose-700"
+                      }`}
+                    >
+                      {formatRupiah(d.netBalance)}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
 
       {/* Pending / History Refunds */}
@@ -537,47 +553,6 @@ function ShiftsContent({ user }: { user: SessionUser }) {
                         <RotateCcw className="h-3.5 w-3.5" /> Void/Refund
                       </button>
                     )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* Recent Shifts Table */}
-      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-xs">
-        <div className="px-5 py-3.5 border-b border-slate-200 font-bold text-sm text-slate-900">
-          Riwayat Shift Anda
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm text-left">
-            <thead className="bg-slate-50 text-xs text-slate-600 uppercase">
-              <tr>
-                <th className="px-4 py-3">Dibuka</th>
-                <th className="px-4 py-3">Ditutup</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3 text-right">Modal</th>
-                <th className="px-4 py-3 text-right">Seharusnya</th>
-                <th className="px-4 py-3 text-right">Fisik</th>
-                <th className="px-4 py-3 text-right">Selisih</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {recentShifts.map((s) => (
-                <tr key={s.id}>
-                  <td className="px-4 py-3 text-xs">{formatDateTime(s.opened_at)}</td>
-                  <td className="px-4 py-3 text-xs">{formatDateTime(s.closed_at)}</td>
-                  <td className="px-4 py-3 text-xs font-bold">{s.status}</td>
-                  <td className="px-4 py-3 text-right">{formatRupiah(s.opening_cash)}</td>
-                  <td className="px-4 py-3 text-right">
-                    {s.status === "CLOSED" && s.expected_cash !== null ? formatRupiah(s.expected_cash) : "-"}
-                  </td>
-                  <td className="px-4 py-3 text-right">
-                    {s.status === "CLOSED" && s.actual_cash !== null ? formatRupiah(s.actual_cash) : "-"}
-                  </td>
-                  <td className="px-4 py-3 text-right font-bold">
-                    {s.status === "CLOSED" && s.cash_variance !== null ? formatRupiah(s.cash_variance) : "-"}
                   </td>
                 </tr>
               ))}

@@ -5,6 +5,7 @@ import { getDb, newId, nowIso } from "@/lib/db";
 import { calculateLineItem, DiscountType } from "@/lib/pricing";
 import { applyStockMutation, broadcastStockMutations } from "@/lib/inventory";
 import { logAudit } from "@/lib/audit";
+import { ensureDailySession } from "@/lib/daily-session";
 
 export async function GET(req: NextRequest) {
   const { user, errorResponse } = await requireAuth();
@@ -146,13 +147,8 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Open shift check (US-07)
-    const openShift = await db
-      .prepare(
-        `SELECT id FROM shifts WHERE branch_id = ? AND cashier_id = ? AND status = 'OPEN' LIMIT 1`
-      )
-      .bind(user.branchId, user.id)
-      .first<{ id: string }>();
+    // Auto-manage daily cashier session (no modal awal, auto-rollover per day)
+    const openShift = await ensureDailySession(db, user, { ensureForUser: true });
 
     if (!openShift) {
       throw new Error("NO_OPEN_SHIFT");
