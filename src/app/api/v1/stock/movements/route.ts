@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { requireAuth } from "@/lib/auth";
-import { getDb, withImmediateTransaction } from "@/lib/db";
+import { getDb } from "@/lib/db";
 import { applyStockMutation, broadcastStockMutations } from "@/lib/inventory";
 import { logAudit } from "@/lib/audit";
 
@@ -13,7 +13,7 @@ export async function GET(req: NextRequest) {
   const productId = searchParams.get("productId");
   const limit = Math.min(Number(searchParams.get("limit") || 100), 300);
 
-  const db = getDb();
+  const db = await getDb();
   const where = ["sm.branch_id = ?"];
   const params: (string | number)[] = [user.branchId];
   if (productId) {
@@ -21,7 +21,7 @@ export async function GET(req: NextRequest) {
     params.push(productId);
   }
 
-  const movements = db
+  const { results: movements } = await db
     .prepare(
       `SELECT sm.*, p.name as product_name, p.sku, u.full_name as actor_name
        FROM stock_movements sm
@@ -31,7 +31,8 @@ export async function GET(req: NextRequest) {
        ORDER BY sm.created_at DESC
        LIMIT ?`
     )
-    .all(...params, limit);
+    .bind(...params, limit)
+    .all();
 
   return NextResponse.json({ movements });
 }
@@ -56,30 +57,27 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const mut = withImmediateTransaction((db) => {
-      const m = applyStockMutation(db, {
-        branchId: user.branchId,
-        productId: parsed.data.productId,
-        actorId: user.id,
-        movementType: "ADJUSTMENT",
-        qtyDelta: parsed.data.qtyDelta,
-        referenceType: "MANUAL_ADJUSTMENT",
-        referenceId: parsed.data.productId,
-        note: parsed.data.note.trim(),
-      });
+    const db = await getDb();
+    const mut = await applyStockMutation(db, {
+      branchId: user.branchId,
+      productId: parsed.data.productId,
+      actorId: user.id,
+      movementType: "ADJUSTMENT",
+      qtyDelta: parsed.data.qtyDelta,
+      referenceType: "MANUAL_ADJUSTMENT",
+      referenceId: parsed.data.productId,
+      note: parsed.data.note.trim(),
+    });
 
-      logAudit(db, {
-        branchId: user.branchId,
-        actorId: user.id,
-        action: "STOCK_ADJUSTMENT",
-        entityType: "PRODUCT",
-        entityId: parsed.data.productId,
-        oldValues: { qtyOnHand: m.balanceBefore },
-        newValues: { qtyOnHand: m.balanceAfter, qtyDelta: m.qtyDelta },
-        reason: parsed.data.note.trim(),
-      });
-
-      return m;
+    await logAudit(db, {
+      branchId: user.branchId,
+      actorId: user.id,
+      action: "STOCK_ADJUSTMENT",
+      entityType: "PRODUCT",
+      entityId: parsed.data.productId,
+      oldValues: { qtyOnHand: mut.balanceBefore },
+      newValues: { qtyOnHand: mut.balanceAfter, qtyDelta: mut.qtyDelta },
+      reason: parsed.data.note.trim(),
     });
 
     broadcastStockMutations(user.branchId, "ADJUSTMENT", [mut]);

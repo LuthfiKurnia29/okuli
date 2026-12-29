@@ -26,10 +26,11 @@ export async function POST(
     );
   }
 
-  const db = getDb();
-  const shift = db
+  const db = await getDb();
+  const shift = await db
     .prepare(`SELECT id, cashier_id, status FROM shifts WHERE id = ? AND branch_id = ?`)
-    .get(shiftId, user.branchId) as { id: string; cashier_id: string; status: string } | undefined;
+    .bind(shiftId, user.branchId)
+    .first<{ id: string; cashier_id: string; status: string }>();
 
   if (!shift) {
     return NextResponse.json({ error: "NOT_FOUND", message: "Shift tidak ditemukan" }, { status: 404 });
@@ -43,10 +44,13 @@ export async function POST(
 
   const id = newId("cmv");
   const now = nowIso();
-  db.prepare(
-    `INSERT INTO cash_movements (id, shift_id, actor_id, type, amount, note, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`
-  ).run(id, shiftId, user.id, parsed.data.type, parsed.data.amount, parsed.data.note.trim(), now);
+  await db
+    .prepare(
+      `INSERT INTO cash_movements (id, shift_id, actor_id, type, amount, note, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+    .bind(id, shiftId, user.id, parsed.data.type, parsed.data.amount, parsed.data.note.trim(), now)
+    .run();
 
   return NextResponse.json({ id }, { status: 201 });
 }

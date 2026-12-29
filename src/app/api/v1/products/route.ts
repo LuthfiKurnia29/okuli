@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { requireAuth } from "@/lib/auth";
-import { getDb, newId, nowIso, withImmediateTransaction } from "@/lib/db";
+import { getDb, newId, nowIso } from "@/lib/db";
 import { calculateDiscountPerUnit, DiscountType } from "@/lib/pricing";
 import { logAudit } from "@/lib/audit";
 import { applyStockMutation, broadcastStockMutations } from "@/lib/inventory";
@@ -19,7 +19,7 @@ export async function GET(req: NextRequest) {
   const limit = Math.min(Number(searchParams.get("limit") || 200), 500);
   const offset = Math.max(Number(searchParams.get("offset") || 0), 0);
 
-  const db = getDb();
+  const db = await getDb();
   const where: string[] = ["p.branch_id = ?", "p.deleted_at IS NULL"];
   const params: (string | number)[] = [user.branchId];
 
@@ -43,7 +43,7 @@ export async function GET(req: NextRequest) {
     where.push("p.is_active = 1 AND COALESCE(ib.qty_on_hand, 0) <= p.min_stock");
   }
 
-  const rows = db
+  const { results: rows } = await db
     .prepare(
       `SELECT
         p.id, p.branch_id, p.category_id, c.name as category_name,
@@ -62,30 +62,31 @@ export async function GET(req: NextRequest) {
       ORDER BY p.name ASC
       LIMIT ? OFFSET ?`
     )
-    .all(...params, limit, offset) as Array<{
-    id: string;
-    branch_id: string;
-    category_id: string;
-    category_name: string;
-    unit_id: string;
-    unit_name: string;
-    default_supplier_id: string | null;
-    supplier_name: string | null;
-    sku: string;
-    barcode: string | null;
-    name: string;
-    purchase_price: number;
-    selling_price: number;
-    min_stock: number;
-    discount_type: DiscountType;
-    discount_value: number;
-    discount_is_active: number;
-    is_active: number;
-    has_transactions: number;
-    created_at: string;
-    updated_at: string;
-    qty_on_hand: number;
-  }>;
+    .bind(...params, limit, offset)
+    .all<{
+      id: string;
+      branch_id: string;
+      category_id: string;
+      category_name: string;
+      unit_id: string;
+      unit_name: string;
+      default_supplier_id: string | null;
+      supplier_name: string | null;
+      sku: string;
+      barcode: string | null;
+      name: string;
+      purchase_price: number;
+      selling_price: number;
+      min_stock: number;
+      discount_type: DiscountType;
+      discount_value: number;
+      discount_is_active: number;
+      is_active: number;
+      has_transactions: number;
+      created_at: string;
+      updated_at: string;
+      qty_on_hand: number;
+    }>();
 
   const products = rows.map((r) => {
     const discountPerUnit = calculateDiscountPerUnit(
@@ -163,84 +164,92 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const result = withImmediateTransaction((db) => {
-      const dupSku = db.prepare(`SELECT id FROM products WHERE LOWER(sku) = LOWER(?)`).get(d.sku.trim());
-      if (dupSku) {
-        throw new Error("DUPLICATE_SKU");
+    const db = await getDb();
+    const dupSku = await db
+      .prepare(`SELECT id FROM products WHERE LOWER(sku) = LOWER(?)`)
+      .bind(d.sku.trim())
+      .first();
+    if (dupSku) {
+      throw new Error("DUPLICATE_SKU");
+    }
+    if (barcode) {
+      const dupBarcode = await db
+        .prepare(`SELECT id FROM products WHERE barcode = ?`)
+        .bind(barcode)
+        .first();
+      if (dupBarcode) {
+        throw new Error("DUPLICATE_BARCODE");
       }
-      if (barcode) {
-        const dupBarcode = db.prepare(`SELECT id FROM products WHERE barcode = ?`).get(barcode);
-        if (dupBarcode) {
-          throw new Error("DUPLICATE_BARCODE");
-        }
-      }
-
-      const id = newId("prd");
-      const now = nowIso();
-      db.prepare(
-        `INSERT INTO products (
-          id, branch_id, category_id, unit_id, default_supplier_id,
-          sku, barcode, name, purchase_price, selling_price, min_stock,
-          discount_type, discount_value, discount_is_active,
-          is_active, has_transactions, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?)`
-      ).run(
-        id,
-        user.branchId,
-        d.categoryId,
-        d.unitId,
-        d.defaultSupplierId || null,
-        d.sku.trim(),
-        barcode,
-        d.name.trim(),
-        d.purchasePrice,
-        d.sellingPrice,
-        d.minStock,
-        d.discountType ?? null,
-        d.discountValue,
-        d.discountIsActive ? 1 : 0,
-        now,
-        now
-      );
-
-      db.prepare(
-        `INSERT INTO inventory_balances (id, branch_id, product_id, qty_on_hand, version, updated_at)
-         VALUES (?, ?, ?, 0, 1, ?)`
-      ).run(newId("bal"), user.branchId, id, now);
-
-      const mutations = [];
-      if (d.initialStock > 0) {
-        mutations.push(
-          applyStockMutation(db, {
-            branchId: user.branchId,
-            productId: id,
-            actorId: user.id,
-            movementType: "ADJUSTMENT",
-            qtyDelta: d.initialStock,
-            referenceType: "PRODUCT_INIT",
-            referenceId: id,
-            note: "Stok awal produk baru",
-          })
-        );
-      }
-
-      logAudit(db, {
-        branchId: user.branchId,
-        actorId: user.id,
-        action: "PRODUCT_CREATED",
-        entityType: "PRODUCT",
-        entityId: id,
-        newValues: d,
-      });
-
-      return { id, mutations };
-    });
-
-    if (result.mutations.length > 0) {
-      broadcastStockMutations(user.branchId, "ADJUSTMENT", result.mutations);
     }
 
-    return NextResponse.json({ id: result.id }, { status: 201 });
+    const id = newId("prd");
+    const now = nowIso();
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO products (
+            id, branch_id, category_id, unit_id, default_supplier_id,
+            sku, barcode, name, purchase_price, selling_price, min_stock,
+            discount_type, discount_value, discount_is_active,
+            is_active, has_transactions, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?)`
+        )
+        .bind(
+          id,
+          user.branchId,
+          d.categoryId,
+          d.unitId,
+          d.defaultSupplierId || null,
+          d.sku.trim(),
+          barcode,
+          d.name.trim(),
+          d.purchasePrice,
+          d.sellingPrice,
+          d.minStock,
+          d.discountType ?? null,
+          d.discountValue,
+          d.discountIsActive ? 1 : 0,
+          now,
+          now
+        ),
+      db
+        .prepare(
+          `INSERT INTO inventory_balances (id, branch_id, product_id, qty_on_hand, version, updated_at)
+           VALUES (?, ?, ?, 0, 1, ?)`
+        )
+        .bind(newId("bal"), user.branchId, id, now),
+    ]);
+
+    const mutations = [];
+    if (d.initialStock > 0) {
+      mutations.push(
+        await applyStockMutation(db, {
+          branchId: user.branchId,
+          productId: id,
+          actorId: user.id,
+          movementType: "ADJUSTMENT",
+          qtyDelta: d.initialStock,
+          referenceType: "PRODUCT_INIT",
+          referenceId: id,
+          note: "Stok awal produk baru",
+        })
+      );
+    }
+
+    await logAudit(db, {
+      branchId: user.branchId,
+      actorId: user.id,
+      action: "PRODUCT_CREATED",
+      entityType: "PRODUCT",
+      entityId: id,
+      newValues: d,
+    });
+
+    if (mutations.length > 0) {
+      broadcastStockMutations(user.branchId, "ADJUSTMENT", mutations);
+    }
+
+    return NextResponse.json({ id }, { status: 201 });
   } catch (err) {
     const msg = err instanceof Error ? err.message : "";
     if (msg === "DUPLICATE_SKU") {

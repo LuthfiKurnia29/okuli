@@ -7,9 +7,10 @@ export async function GET() {
   if (!user) {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
-  const db = getDb();
-  const branch = db
+  const db = await getDb();
+  const branch = await db
     .prepare(`SELECT id, code, name, address, phone FROM branches WHERE id = ?`)
-    .get(user.branchId);
+    .bind(user.branchId)
+    .first();
   return NextResponse.json({ user, branch });
 }

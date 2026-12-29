@@ -9,8 +9,8 @@ export async function GET(
   const { token } = await context.params;
   const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
 
-  const db = getDb();
-  const po = db
+  const db = await getDb();
+  const po = await db
     .prepare(
       `SELECT po.*, b.name as branch_name, b.address as branch_address, b.phone as branch_phone,
               s.name as supplier_name, s.contact_name as supplier_contact, s.phone as supplier_phone,
@@ -20,7 +20,8 @@ export async function GET(
        JOIN suppliers s ON s.id = po.supplier_id
        WHERE po.share_token_hash = ?`
     )
-    .get(tokenHash) as Record<string, unknown> | undefined;
+    .bind(tokenHash)
+    .first<Record<string, unknown>>();
 
   if (!po) {
     return NextResponse.json(
@@ -43,7 +44,7 @@ export async function GET(
     );
   }
 
-  const items = db
+  const { results: items } = await db
     .prepare(
       `SELECT poi.*, p.name as product_name, p.sku, u.name as unit_name
        FROM purchase_order_items poi
@@ -51,7 +52,8 @@ export async function GET(
        JOIN units u ON u.id = p.unit_id
        WHERE poi.purchase_order_id = ?`
     )
-    .all(po.id as string);
+    .bind(po.id as string)
+    .all();
 
   return NextResponse.json({ purchaseOrder: { ...po, items } });
 }

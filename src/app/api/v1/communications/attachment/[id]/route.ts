@@ -12,13 +12,14 @@ export async function GET(
   if (errorResponse || !user) return errorResponse;
 
   const { id } = await context.params;
-  const db = getDb();
-  const row = db
+  const db = await getDb();
+  const row = await db
     .prepare(
       `SELECT attachment_name, attachment_path FROM supplier_communications
        WHERE id = ? AND branch_id = ?`
     )
-    .get(id, user.branchId) as { attachment_name: string | null; attachment_path: string | null } | undefined;
+    .bind(id, user.branchId)
+    .first<{ attachment_name: string | null; attachment_path: string | null }>();
 
   if (!row || !row.attachment_path) {
     return new NextResponse("Not found", { status: 404 });

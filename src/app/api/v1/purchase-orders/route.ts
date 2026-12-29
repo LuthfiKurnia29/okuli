@@ -1,15 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { requireAuth, getBusinessDate } from "@/lib/auth";
-import { getDb, newId, nowIso, withImmediateTransaction } from "@/lib/db";
+import { getDb, newId, nowIso } from "@/lib/db";
 import { logAudit } from "@/lib/audit";
 
 export async function GET() {
   const { user, errorResponse } = await requireAuth(["ADMIN_GUDANG", "OWNER"]);
   if (errorResponse || !user) return errorResponse;
 
-  const db = getDb();
-  const pos = db
+  const db = await getDb();
+  const { results: pos } = await db
     .prepare(
       `SELECT po.*, s.name as supplier_name, s.phone as supplier_phone, s.email as supplier_email,
               c.full_name as created_by_name, a.full_name as approved_by_name
@@ -21,28 +21,36 @@ export async function GET() {
        ORDER BY po.created_at DESC
        LIMIT 100`
     )
-    .all(user.branchId) as Array<Record<string, unknown>>;
+    .bind(user.branchId)
+    .all<Record<string, unknown>>();
 
-  const itemsStmt = db.prepare(
-    `SELECT poi.*, p.name as product_name, p.sku, u.name as unit_name
-     FROM purchase_order_items poi
-     JOIN products p ON p.id = poi.product_id
-     JOIN units u ON u.id = p.unit_id
-     WHERE poi.purchase_order_id = ?`
+  const enriched = await Promise.all(
+    pos.map(async (po) => {
+      const [itemsRes, receiptsRes] = await Promise.all([
+        db
+          .prepare(
+            `SELECT poi.*, p.name as product_name, p.sku, u.name as unit_name
+             FROM purchase_order_items poi
+             JOIN products p ON p.id = poi.product_id
+             JOIN units u ON u.id = p.unit_id
+             WHERE poi.purchase_order_id = ?`
+          )
+          .bind(po.id as string)
+          .all(),
+        db
+          .prepare(
+            `SELECT pr.*, u.full_name as received_by_name
+             FROM po_receipts pr
+             JOIN users u ON u.id = pr.received_by
+             WHERE pr.purchase_order_id = ?
+             ORDER BY pr.created_at DESC`
+          )
+          .bind(po.id as string)
+          .all(),
+      ]);
+      return { ...po, items: itemsRes.results, receipts: receiptsRes.results };
+    })
   );
-  const receiptsStmt = db.prepare(
-    `SELECT pr.*, u.full_name as received_by_name
-     FROM po_receipts pr
-     JOIN users u ON u.id = pr.received_by
-     WHERE pr.purchase_order_id = ?
-     ORDER BY pr.created_at DESC`
-  );
-
-  const enriched = pos.map((po) => ({
-    ...po,
-    items: itemsStmt.all(po.id as string),
-    receipts: receiptsStmt.all(po.id as string),
-  }));
 
   return NextResponse.json({ purchaseOrders: enriched });
 }
@@ -73,64 +81,59 @@ export async function POST(req: NextRequest) {
   }
 
   const d = parsed.data;
-  const poId = withImmediateTransaction((db) => {
-    const id = newId("po");
-    const now = nowIso();
-    const dateCompact = getBusinessDate(now).replace(/-/g, "");
-    const seqRow = db
-      .prepare(`SELECT COUNT(*) as cnt FROM purchase_orders WHERE po_number LIKE ?`)
-      .get(`PO-${dateCompact}-%`) as { cnt: number };
-    const poNumber = `PO-${dateCompact}-${String(seqRow.cnt + 1).padStart(3, "0")}`;
+  const db = await getDb();
+  const poId = newId("po");
+  const now = nowIso();
+  const dateCompact = getBusinessDate(now).replace(/-/g, "");
+  const seqRow = await db
+    .prepare(`SELECT COUNT(*) as cnt FROM purchase_orders WHERE po_number LIKE ?`)
+    .bind(`PO-${dateCompact}-%`)
+    .first<{ cnt: number }>();
+  const poNumber = `PO-${dateCompact}-${String((seqRow?.cnt ?? 0) + 1).padStart(3, "0")}`;
 
-    let totalAmount = 0;
-    for (const item of d.items) {
-      totalAmount += item.orderedQty * item.unitCost;
-    }
+  let totalAmount = 0;
+  for (const item of d.items) {
+    totalAmount += item.orderedQty * item.unitCost;
+  }
 
-    db.prepare(
-      `INSERT INTO purchase_orders (
-        id, branch_id, supplier_id, po_number, status, expected_delivery_date,
-        total_amount, note, created_by, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, 'DRAFT', ?, ?, ?, ?, ?, ?)`
-    ).run(
-      id,
-      user.branchId,
-      d.supplierId,
-      poNumber,
-      d.expectedDeliveryDate || null,
-      totalAmount,
-      d.note?.trim() || null,
-      user.id,
-      now,
-      now
-    );
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO purchase_orders (
+          id, branch_id, supplier_id, po_number, status, expected_delivery_date,
+          total_amount, note, created_by, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, 'DRAFT', ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        poId,
+        user.branchId,
+        d.supplierId,
+        poNumber,
+        d.expectedDeliveryDate || null,
+        totalAmount,
+        d.note?.trim() || null,
+        user.id,
+        now,
+        now
+      ),
+    ...d.items.map((item) =>
+      db
+        .prepare(
+          `INSERT INTO purchase_order_items (
+            id, purchase_order_id, product_id, ordered_qty, received_qty, unit_cost, line_total
+          ) VALUES (?, ?, ?, ?, 0, ?, ?)`
+        )
+        .bind(newId("poi"), poId, item.productId, item.orderedQty, item.unitCost, item.orderedQty * item.unitCost)
+    ),
+  ]);
 
-    const insItem = db.prepare(
-      `INSERT INTO purchase_order_items (
-        id, purchase_order_id, product_id, ordered_qty, received_qty, unit_cost, line_total
-      ) VALUES (?, ?, ?, ?, 0, ?, ?)`
-    );
-    for (const item of d.items) {
-      insItem.run(
-        newId("poi"),
-        id,
-        item.productId,
-        item.orderedQty,
-        item.unitCost,
-        item.orderedQty * item.unitCost
-      );
-    }
-
-    logAudit(db, {
-      branchId: user.branchId,
-      actorId: user.id,
-      action: "PO_CREATED",
-      entityType: "PURCHASE_ORDER",
-      entityId: id,
-      newValues: { poNumber, supplierId: d.supplierId, totalAmount },
-    });
-
-    return id;
+  await logAudit(db, {
+    branchId: user.branchId,
+    actorId: user.id,
+    action: "PO_CREATED",
+    entityType: "PURCHASE_ORDER",
+    entityId: poId,
+    newValues: { poNumber, supplierId: d.supplierId, totalAmount },
   });
 
   return NextResponse.json({ id: poId }, { status: 201 });

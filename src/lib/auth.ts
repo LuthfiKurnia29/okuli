@@ -60,23 +60,22 @@ export async function getCurrentUser(): Promise<SessionUser | null> {
   const parsed = await verifyUserToken(token);
   if (!parsed) return null;
 
-  const db = getDb();
-  const row = db
+  const db = await getDb();
+  const row = await db
     .prepare(
       `SELECT id, branch_id, username, full_name, role, is_active, deleted_at
        FROM users WHERE id = ?`
     )
-    .get(parsed.id) as
-    | {
-        id: string;
-        branch_id: string;
-        username: string;
-        full_name: string;
-        role: UserRole;
-        is_active: number;
-        deleted_at: string | null;
-      }
-    | undefined;
+    .bind(parsed.id)
+    .first<{
+      id: string;
+      branch_id: string;
+      username: string;
+      full_name: string;
+      role: UserRole;
+      is_active: number;
+      deleted_at: string | null;
+    }>();
 
   if (!row || row.is_active !== 1 || row.deleted_at !== null) {
     return null;

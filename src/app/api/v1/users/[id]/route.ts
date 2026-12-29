@@ -30,12 +30,11 @@ export async function PATCH(
     );
   }
 
-  const db = getDb();
-  const existing = db
+  const db = await getDb();
+  const existing = await db
     .prepare(`SELECT id, full_name, role, is_active FROM users WHERE id = ? AND branch_id = ?`)
-    .get(id, user.branchId) as
-    | { id: string; full_name: string; role: string; is_active: number }
-    | undefined;
+    .bind(id, user.branchId)
+    .first<{ id: string; full_name: string; role: string; is_active: number }>();
 
   if (!existing) {
     return NextResponse.json({ error: "NOT_FOUND", message: "Pengguna tidak ditemukan" }, { status: 404 });
@@ -75,9 +74,12 @@ export async function PATCH(
     updates.push("updated_at = ?");
     params.push(nowIso());
     params.push(id);
-    db.prepare(`UPDATE users SET ${updates.join(", ")} WHERE id = ?`).run(...params);
+    await db
+      .prepare(`UPDATE users SET ${updates.join(", ")} WHERE id = ?`)
+      .bind(...params)
+      .run();
 
-    logAudit(db, {
+    await logAudit(db, {
       branchId: user.branchId,
       actorId: user.id,
       action: "USER_UPDATED",

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { requireAuth } from "@/lib/auth";
-import { nowIso, withImmediateTransaction } from "@/lib/db";
+import { getDb, nowIso } from "@/lib/db";
 import { logAudit } from "@/lib/audit";
 
 const closeShiftSchema = z.object({
@@ -38,88 +38,85 @@ export async function POST(
   }
 
   try {
-    const summary = withImmediateTransaction((db) => {
-      const shift = db
-        .prepare(`SELECT * FROM shifts WHERE id = ? AND branch_id = ?`)
-        .get(shiftId, user.branchId) as
-        | {
-            id: string;
-            cashier_id: string;
-            status: string;
-            opening_cash: number;
-          }
-        | undefined;
+    const db = await getDb();
+    const shift = await db
+      .prepare(`SELECT * FROM shifts WHERE id = ? AND branch_id = ?`)
+      .bind(shiftId, user.branchId)
+      .first<{
+        id: string;
+        cashier_id: string;
+        status: string;
+        opening_cash: number;
+      }>();
 
-      if (!shift) throw new Error("NOT_FOUND");
-      if (shift.status !== "OPEN") throw new Error("ALREADY_CLOSED");
-      if (shift.cashier_id !== user.id && user.role !== "OWNER") throw new Error("FORBIDDEN");
+    if (!shift) throw new Error("NOT_FOUND");
+    if (shift.status !== "OPEN") throw new Error("ALREADY_CLOSED");
+    if (shift.cashier_id !== user.id && user.role !== "OWNER") throw new Error("FORBIDDEN");
 
-      // Check held transactions (PRD Flow C.1)
-      const heldCount = (
+    const [heldRow, conflictRow, cashSalesRow, cashRefundsRow, cashInRow, cashOutRow] =
+      await Promise.all([
         db
           .prepare(`SELECT COUNT(*) as cnt FROM transactions WHERE shift_id = ? AND status = 'HOLD'`)
-          .get(shiftId) as { cnt: number }
-      ).cnt;
-      if (heldCount > 0) throw new Error("HELD_TRANSACTIONS_EXIST");
-
-      // Check pending offline conflicts for this shift
-      const conflictCount = (
+          .bind(shiftId)
+          .first<{ cnt: number }>(),
         db
           .prepare(
             `SELECT COUNT(*) as cnt FROM offline_transaction_conflicts
              WHERE shift_id = ? AND status = 'PENDING_REVIEW'`
           )
-          .get(shiftId) as { cnt: number }
-      ).cnt;
-      if (conflictCount > 0) throw new Error("OFFLINE_CONFLICTS_PENDING");
+          .bind(shiftId)
+          .first<{ cnt: number }>(),
+        db
+          .prepare(
+            `SELECT COALESCE(SUM(p.amount), 0) as total
+             FROM payments p
+             JOIN transactions t ON t.id = p.transaction_id
+             WHERE t.shift_id = ? AND p.method = 'CASH' AND t.status IN ('COMPLETED','PARTIALLY_REFUNDED','REFUNDED','VOIDED')`
+          )
+          .bind(shiftId)
+          .first<{ total: number }>(),
+        db
+          .prepare(
+            `SELECT COALESCE(SUM(total_refund_amount), 0) as total
+             FROM refunds
+             WHERE shift_id = ? AND status = 'APPROVED' AND refund_method = 'CASH'`
+          )
+          .bind(shiftId)
+          .first<{ total: number }>(),
+        db
+          .prepare(
+            `SELECT COALESCE(SUM(amount), 0) as total FROM cash_movements WHERE shift_id = ? AND type = 'CASH_IN'`
+          )
+          .bind(shiftId)
+          .first<{ total: number }>(),
+        db
+          .prepare(
+            `SELECT COALESCE(SUM(amount), 0) as total FROM cash_movements WHERE shift_id = ? AND type = 'CASH_OUT'`
+          )
+          .bind(shiftId)
+          .first<{ total: number }>(),
+      ]);
 
-      // expected_cash = opening_cash + cash_sales - cash_refunds + cash_in - cash_out
-      const cashSalesRow = db
-        .prepare(
-          `SELECT COALESCE(SUM(p.amount), 0) as total
-           FROM payments p
-           JOIN transactions t ON t.id = p.transaction_id
-           WHERE t.shift_id = ? AND p.method = 'CASH' AND t.status IN ('COMPLETED','PARTIALLY_REFUNDED','REFUNDED','VOIDED')`
-        )
-        .get(shiftId) as { total: number };
+    if ((heldRow?.cnt ?? 0) > 0) throw new Error("HELD_TRANSACTIONS_EXIST");
+    if ((conflictRow?.cnt ?? 0) > 0) throw new Error("OFFLINE_CONFLICTS_PENDING");
 
-      const cashRefundsRow = db
-        .prepare(
-          `SELECT COALESCE(SUM(total_refund_amount), 0) as total
-           FROM refunds
-           WHERE shift_id = ? AND status = 'APPROVED' AND refund_method = 'CASH'`
-        )
-        .get(shiftId) as { total: number };
+    const cashSales = cashSalesRow?.total ?? 0;
+    const cashRefunds = cashRefundsRow?.total ?? 0;
+    const cashIn = cashInRow?.total ?? 0;
+    const cashOut = cashOutRow?.total ?? 0;
 
-      const cashInRow = db
-        .prepare(
-          `SELECT COALESCE(SUM(amount), 0) as total FROM cash_movements WHERE shift_id = ? AND type = 'CASH_IN'`
-        )
-        .get(shiftId) as { total: number };
+    const expectedCash = shift.opening_cash + cashSales - cashRefunds + cashIn - cashOut;
+    const actualCash = parsed.data.actualCash;
+    const cashVariance = actualCash - expectedCash;
+    const note = parsed.data.varianceNote?.trim() || null;
 
-      const cashOutRow = db
-        .prepare(
-          `SELECT COALESCE(SUM(amount), 0) as total FROM cash_movements WHERE shift_id = ? AND type = 'CASH_OUT'`
-        )
-        .get(shiftId) as { total: number };
+    if (cashVariance !== 0 && !note) {
+      throw new Error(`VARIANCE_NOTE_REQUIRED:${expectedCash}:${cashVariance}`);
+    }
 
-      const expectedCash =
-        shift.opening_cash +
-        cashSalesRow.total -
-        cashRefundsRow.total +
-        cashInRow.total -
-        cashOutRow.total;
-
-      const actualCash = parsed.data.actualCash;
-      const cashVariance = actualCash - expectedCash;
-      const note = parsed.data.varianceNote?.trim() || null;
-
-      if (cashVariance !== 0 && !note) {
-        throw new Error(`VARIANCE_NOTE_REQUIRED:${expectedCash}:${cashVariance}`);
-      }
-
-      const now = nowIso();
-      db.prepare(
+    const now = nowIso();
+    const updateRes = await db
+      .prepare(
         `UPDATE shifts SET
           status = 'CLOSED',
           expected_cash = ?,
@@ -128,42 +125,47 @@ export async function POST(
           variance_note = ?,
           closed_at = ?,
           updated_at = ?
-        WHERE id = ?`
-      ).run(expectedCash, actualCash, cashVariance, note, now, now, shiftId);
+        WHERE id = ? AND status = 'OPEN'`
+      )
+      .bind(expectedCash, actualCash, cashVariance, note, now, now, shiftId)
+      .run();
 
-      logAudit(db, {
-        branchId: user.branchId,
-        actorId: user.id,
-        action: "SHIFT_CLOSED",
-        entityType: "SHIFT",
-        entityId: shiftId,
-        newValues: {
-          openingCash: shift.opening_cash,
-          cashSales: cashSalesRow.total,
-          cashRefunds: cashRefundsRow.total,
-          cashIn: cashInRow.total,
-          cashOut: cashOutRow.total,
-          expectedCash,
-          actualCash,
-          cashVariance,
-          varianceNote: note,
-        },
-      });
+    if ((updateRes.meta?.changes ?? 0) === 0) {
+      throw new Error("ALREADY_CLOSED");
+    }
 
-      return {
-        shiftId,
+    await logAudit(db, {
+      branchId: user.branchId,
+      actorId: user.id,
+      action: "SHIFT_CLOSED",
+      entityType: "SHIFT",
+      entityId: shiftId,
+      newValues: {
         openingCash: shift.opening_cash,
-        cashSales: cashSalesRow.total,
-        cashRefunds: cashRefundsRow.total,
-        cashIn: cashInRow.total,
-        cashOut: cashOutRow.total,
+        cashSales,
+        cashRefunds,
+        cashIn,
+        cashOut,
         expectedCash,
         actualCash,
         cashVariance,
         varianceNote: note,
-        closedAt: now,
-      };
+      },
     });
+
+    const summary = {
+      shiftId,
+      openingCash: shift.opening_cash,
+      cashSales,
+      cashRefunds,
+      cashIn,
+      cashOut,
+      expectedCash,
+      actualCash,
+      cashVariance,
+      varianceNote: note,
+      closedAt: now,
+    };
 
     return NextResponse.json({ summary });
   } catch (err) {

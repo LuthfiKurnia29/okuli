@@ -7,10 +7,11 @@ export async function GET() {
   const { user, errorResponse } = await requireAuth(["ADMIN_GUDANG", "OWNER"]);
   if (errorResponse || !user) return errorResponse;
 
-  const db = getDb();
-  const suppliers = db
+  const db = await getDb();
+  const { results: suppliers } = await db
     .prepare(`SELECT * FROM suppliers WHERE branch_id = ? ORDER BY is_active DESC, name ASC`)
-    .all(user.branchId);
+    .bind(user.branchId)
+    .all();
 
   return NextResponse.json({ suppliers });
 }
@@ -33,23 +34,26 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "VALIDATION_ERROR", message: "Nama supplier wajib diisi" }, { status: 400 });
   }
 
-  const db = getDb();
+  const db = await getDb();
   const id = newId("sup");
   const now = nowIso();
-  db.prepare(
-    `INSERT INTO suppliers (id, branch_id, name, contact_name, phone, email, address, is_active, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`
-  ).run(
-    id,
-    user.branchId,
-    parsed.data.name.trim(),
-    parsed.data.contactName?.trim() || null,
-    parsed.data.phone?.trim() || null,
-    parsed.data.email?.trim() || null,
-    parsed.data.address?.trim() || null,
-    now,
-    now
-  );
+  await db
+    .prepare(
+      `INSERT INTO suppliers (id, branch_id, name, contact_name, phone, email, address, is_active, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`
+    )
+    .bind(
+      id,
+      user.branchId,
+      parsed.data.name.trim(),
+      parsed.data.contactName?.trim() || null,
+      parsed.data.phone?.trim() || null,
+      parsed.data.email?.trim() || null,
+      parsed.data.address?.trim() || null,
+      now,
+      now
+    )
+    .run();
 
   return NextResponse.json({ id }, { status: 201 });
 }

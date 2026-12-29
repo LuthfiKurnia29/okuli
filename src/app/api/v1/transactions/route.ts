@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { requireAuth, getBusinessDate } from "@/lib/auth";
-import { getDb, newId, nowIso, withImmediateTransaction } from "@/lib/db";
+import { getDb, newId, nowIso } from "@/lib/db";
 import { calculateLineItem, DiscountType } from "@/lib/pricing";
 import { applyStockMutation, broadcastStockMutations } from "@/lib/inventory";
 import { logAudit } from "@/lib/audit";
@@ -16,7 +16,7 @@ export async function GET(req: NextRequest) {
   const q = (searchParams.get("q") || "").trim();
   const limit = Math.min(Number(searchParams.get("limit") || 50), 200);
 
-  const db = getDb();
+  const db = await getDb();
   const where: string[] = ["t.branch_id = ?"];
   const params: (string | number)[] = [user.branchId];
 
@@ -37,7 +37,7 @@ export async function GET(req: NextRequest) {
     params.push(`%${q}%`, `%${q}%`);
   }
 
-  const rows = db
+  const { results: rows } = await db
     .prepare(
       `SELECT t.*, u.full_name as cashier_name,
               p.method as payment_method, p.received_amount, p.change_amount, p.reference_number
@@ -48,13 +48,18 @@ export async function GET(req: NextRequest) {
        ORDER BY t.created_at DESC
        LIMIT ?`
     )
-    .all(...params, limit) as Array<Record<string, unknown>>;
+    .bind(...params, limit)
+    .all<Record<string, unknown>>();
 
-  const itemsStmt = db.prepare(`SELECT * FROM transaction_items WHERE transaction_id = ?`);
-  const transactions = rows.map((r) => ({
-    ...r,
-    items: itemsStmt.all(r.id as string),
-  }));
+  const transactions = await Promise.all(
+    rows.map(async (r) => {
+      const { results: items } = await db
+        .prepare(`SELECT * FROM transaction_items WHERE transaction_id = ?`)
+        .bind(r.id as string)
+        .all();
+      return { ...r, items };
+    })
+  );
 
   return NextResponse.json({ transactions });
 }
@@ -113,271 +118,302 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const result = withImmediateTransaction((db) => {
-      // Idempotency check (US-05)
-      const existingIdem = db
-        .prepare(`SELECT * FROM transactions WHERE idempotency_key = ?`)
-        .get(d.idempotencyKey) as Record<string, unknown> | undefined;
+    const db = await getDb();
 
-      if (existingIdem) {
-        const items = db
+    // Idempotency check (US-05)
+    const existingIdem = await db
+      .prepare(`SELECT * FROM transactions WHERE idempotency_key = ?`)
+      .bind(d.idempotencyKey)
+      .first<Record<string, unknown>>();
+
+    if (existingIdem) {
+      const [itemsRes, payment] = await Promise.all([
+        db
           .prepare(`SELECT * FROM transaction_items WHERE transaction_id = ?`)
-          .all(existingIdem.id as string);
-        const payment = db
+          .bind(existingIdem.id as string)
+          .all(),
+        db
           .prepare(`SELECT * FROM payments WHERE transaction_id = ?`)
-          .get(existingIdem.id as string);
-        return { transaction: { ...existingIdem, items, payment }, mutations: [], deduplicated: true };
-      }
-
-      // Open shift check (US-07)
-      const openShift = db
-        .prepare(
-          `SELECT id FROM shifts WHERE branch_id = ? AND cashier_id = ? AND status = 'OPEN' LIMIT 1`
-        )
-        .get(user.branchId, user.id) as { id: string } | undefined;
-
-      if (!openShift) {
-        throw new Error("NO_OPEN_SHIFT");
-      }
-
-      // Aggregate duplicate productIds in payload just in case
-      const mergedQty = new Map<string, number>();
-      for (const item of d.items) {
-        mergedQty.set(item.productId, (mergedQty.get(item.productId) || 0) + item.qty);
-      }
-
-      let subtotalAmount = 0;
-      let totalDiscountAmount = 0;
-      let totalAmount = 0;
-
-      const computedItems: Array<{
-        productId: string;
-        name: string;
-        sku: string;
-        qty: number;
-        unitPrice: number;
-        discountType: DiscountType;
-        discountValue: number;
-        discountPerUnit: number;
-        finalUnitPrice: number;
-        lineTotal: number;
-      }> = [];
-
-      for (const [productId, qty] of mergedQty.entries()) {
-        const prod = db
-          .prepare(
-            `SELECT p.*, COALESCE(ib.qty_on_hand, 0) as qty_on_hand
-             FROM products p
-             LEFT JOIN inventory_balances ib ON ib.product_id = p.id AND ib.branch_id = p.branch_id
-             WHERE p.id = ? AND p.branch_id = ? AND p.deleted_at IS NULL`
-          )
-          .get(productId, user.branchId) as
-          | {
-              id: string;
-              name: string;
-              sku: string;
-              selling_price: number;
-              discount_type: DiscountType;
-              discount_value: number;
-              discount_is_active: number;
-              is_active: number;
-              qty_on_hand: number;
-            }
-          | undefined;
-
-        if (!prod || prod.is_active !== 1) {
-          throw new Error(`PRODUCT_UNAVAILABLE:${productId}`);
-        }
-        if (d.mode === "COMPLETE" && prod.qty_on_hand < qty) {
-          throw new Error(`INSUFFICIENT_STOCK:${prod.name} (tersedia ${prod.qty_on_hand}, diminta ${qty})`);
-        }
-
-        const calc = calculateLineItem(
-          prod.selling_price,
-          qty,
-          prod.discount_type,
-          prod.discount_value,
-          prod.discount_is_active
-        );
-
-        subtotalAmount += calc.lineSubtotal;
-        totalDiscountAmount += calc.lineDiscount;
-        totalAmount += calc.lineTotal;
-
-        computedItems.push({
-          productId: prod.id,
-          name: prod.name,
-          sku: prod.sku,
-          qty,
-          unitPrice: calc.unitPrice,
-          discountType: prod.discount_type,
-          discountValue: prod.discount_value,
-          discountPerUnit: calc.discountPerUnit,
-          finalUnitPrice: calc.finalUnitPrice,
-          lineTotal: calc.lineTotal,
-        });
-      }
-
-      const now = nowIso();
-      const trxId = newId("trx");
-      let receiptNumber: string | null = null;
-      let changeAmount = 0;
-      let receivedAmount = 0;
-
-      if (d.mode === "COMPLETE" && d.payment) {
-        if (d.payment.method === "CASH") {
-          if (d.payment.receivedAmount < totalAmount) {
-            throw new Error("INSUFFICIENT_PAYMENT");
-          }
-          receivedAmount = d.payment.receivedAmount;
-          changeAmount = receivedAmount - totalAmount;
-        } else {
-          receivedAmount = totalAmount;
-          changeAmount = 0;
-        }
-
-        const dateCompact = getBusinessDate(now).replace(/-/g, "");
-        const seqRow = db
-          .prepare(`SELECT COUNT(*) as cnt FROM transactions WHERE receipt_number LIKE ?`)
-          .get(`INV-${dateCompact}-%`) as { cnt: number };
-        receiptNumber = `INV-${dateCompact}-${String(seqRow.cnt + 1).padStart(4, "0")}`;
-      }
-
-      // If resuming a HOLD transaction, delete the old HOLD record inside same transaction
-      if (d.holdTransactionId) {
-        const held = db
-          .prepare(`SELECT id FROM transactions WHERE id = ? AND status = 'HOLD' AND shift_id = ?`)
-          .get(d.holdTransactionId, openShift.id);
-        if (held) {
-          db.prepare(`DELETE FROM transaction_items WHERE transaction_id = ?`).run(d.holdTransactionId);
-          db.prepare(`DELETE FROM transactions WHERE id = ?`).run(d.holdTransactionId);
-        }
-      }
-
-      db.prepare(
-        `INSERT INTO transactions (
-          id, branch_id, shift_id, cashier_id, receipt_number, idempotency_key,
-          status, subtotal_amount, total_discount_amount, total_amount,
-          print_count, is_offline_created, sync_status, completed_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'SYNCED', ?, ?, ?)`
-      ).run(
-        trxId,
-        user.branchId,
-        openShift.id,
-        user.id,
-        receiptNumber,
-        d.idempotencyKey,
-        d.mode === "COMPLETE" ? "COMPLETED" : "HOLD",
-        subtotalAmount,
-        totalDiscountAmount,
-        totalAmount,
-        d.mode === "COMPLETE" ? now : null,
-        now,
-        now
-      );
-
-      const insertItem = db.prepare(
-        `INSERT INTO transaction_items (
-          id, transaction_id, product_id, product_name, sku, qty,
-          unit_price, discount_type, discount_value, discount_per_unit,
-          final_unit_price, line_total, refunded_qty
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`
-      );
-
-      const mutations = [];
-      for (const ci of computedItems) {
-        insertItem.run(
-          newId("tri"),
-          trxId,
-          ci.productId,
-          ci.name,
-          ci.sku,
-          ci.qty,
-          ci.unitPrice,
-          ci.discountType,
-          ci.discountValue,
-          ci.discountPerUnit,
-          ci.finalUnitPrice,
-          ci.lineTotal
-        );
-
-        if (d.mode === "COMPLETE") {
-          mutations.push(
-            applyStockMutation(db, {
-              branchId: user.branchId,
-              productId: ci.productId,
-              actorId: user.id,
-              movementType: "SALE",
-              qtyDelta: -ci.qty,
-              referenceType: "TRANSACTION",
-              referenceId: trxId,
-              note: `Penjualan ${receiptNumber}`,
-            })
-          );
-          db.prepare(`UPDATE products SET has_transactions = 1 WHERE id = ? AND has_transactions = 0`).run(
-            ci.productId
-          );
-        }
-      }
-
-      let paymentRecord = null;
-      if (d.mode === "COMPLETE" && d.payment) {
-        const payId = newId("pay");
-        db.prepare(
-          `INSERT INTO payments (
-            id, transaction_id, method, amount, received_amount, change_amount, reference_number, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-        ).run(
-          payId,
-          trxId,
-          d.payment.method,
-          totalAmount,
-          receivedAmount,
-          changeAmount,
-          d.payment.referenceNumber?.trim() || null,
-          now
-        );
-        paymentRecord = {
-          id: payId,
-          method: d.payment.method,
-          amount: totalAmount,
-          received_amount: receivedAmount,
-          change_amount: changeAmount,
-          reference_number: d.payment.referenceNumber?.trim() || null,
-        };
-      }
-
-      logAudit(db, {
-        branchId: user.branchId,
-        actorId: user.id,
-        action: d.mode === "COMPLETE" ? "TRANSACTION_COMPLETED" : "TRANSACTION_HELD",
-        entityType: "TRANSACTION",
-        entityId: trxId,
-        newValues: { receiptNumber, totalAmount, itemCount: computedItems.length },
-      });
-
-      const savedTrx = db.prepare(`SELECT * FROM transactions WHERE id = ?`).get(trxId) as Record<string, unknown>;
-      const savedItems = db.prepare(`SELECT * FROM transaction_items WHERE transaction_id = ?`).all(trxId);
-
-      return {
-        transaction: {
-          ...savedTrx,
-          cashier_name: user.fullName,
-          items: savedItems,
-          payment: paymentRecord,
+          .bind(existingIdem.id as string)
+          .first(),
+      ]);
+      return NextResponse.json(
+        {
+          transaction: { ...existingIdem, items: itemsRes.results, payment },
+          deduplicated: true,
         },
-        mutations,
-        deduplicated: false,
+        { status: 200 }
+      );
+    }
+
+    // Open shift check (US-07)
+    const openShift = await db
+      .prepare(
+        `SELECT id FROM shifts WHERE branch_id = ? AND cashier_id = ? AND status = 'OPEN' LIMIT 1`
+      )
+      .bind(user.branchId, user.id)
+      .first<{ id: string }>();
+
+    if (!openShift) {
+      throw new Error("NO_OPEN_SHIFT");
+    }
+
+    // Aggregate duplicate productIds in payload just in case
+    const mergedQty = new Map<string, number>();
+    for (const item of d.items) {
+      mergedQty.set(item.productId, (mergedQty.get(item.productId) || 0) + item.qty);
+    }
+
+    let subtotalAmount = 0;
+    let totalDiscountAmount = 0;
+    let totalAmount = 0;
+
+    const computedItems: Array<{
+      productId: string;
+      name: string;
+      sku: string;
+      qty: number;
+      unitPrice: number;
+      discountType: DiscountType;
+      discountValue: number;
+      discountPerUnit: number;
+      finalUnitPrice: number;
+      lineTotal: number;
+    }> = [];
+
+    for (const [productId, qty] of mergedQty.entries()) {
+      const prod = await db
+        .prepare(
+          `SELECT p.*, COALESCE(ib.qty_on_hand, 0) as qty_on_hand
+           FROM products p
+           LEFT JOIN inventory_balances ib ON ib.product_id = p.id AND ib.branch_id = p.branch_id
+           WHERE p.id = ? AND p.branch_id = ? AND p.deleted_at IS NULL`
+        )
+        .bind(productId, user.branchId)
+        .first<{
+          id: string;
+          name: string;
+          sku: string;
+          selling_price: number;
+          discount_type: DiscountType;
+          discount_value: number;
+          discount_is_active: number;
+          is_active: number;
+          qty_on_hand: number;
+        }>();
+
+      if (!prod || prod.is_active !== 1) {
+        throw new Error(`PRODUCT_UNAVAILABLE:${productId}`);
+      }
+      if (d.mode === "COMPLETE" && prod.qty_on_hand < qty) {
+        throw new Error(`INSUFFICIENT_STOCK:${prod.name} (tersedia ${prod.qty_on_hand}, diminta ${qty})`);
+      }
+
+      const calc = calculateLineItem(
+        prod.selling_price,
+        qty,
+        prod.discount_type,
+        prod.discount_value,
+        prod.discount_is_active
+      );
+
+      subtotalAmount += calc.lineSubtotal;
+      totalDiscountAmount += calc.lineDiscount;
+      totalAmount += calc.lineTotal;
+
+      computedItems.push({
+        productId: prod.id,
+        name: prod.name,
+        sku: prod.sku,
+        qty,
+        unitPrice: calc.unitPrice,
+        discountType: prod.discount_type,
+        discountValue: prod.discount_value,
+        discountPerUnit: calc.discountPerUnit,
+        finalUnitPrice: calc.finalUnitPrice,
+        lineTotal: calc.lineTotal,
+      });
+    }
+
+    const now = nowIso();
+    const trxId = newId("trx");
+    let receiptNumber: string | null = null;
+    let changeAmount = 0;
+    let receivedAmount = 0;
+
+    if (d.mode === "COMPLETE" && d.payment) {
+      if (d.payment.method === "CASH") {
+        if (d.payment.receivedAmount < totalAmount) {
+          throw new Error("INSUFFICIENT_PAYMENT");
+        }
+        receivedAmount = d.payment.receivedAmount;
+        changeAmount = receivedAmount - totalAmount;
+      } else {
+        receivedAmount = totalAmount;
+        changeAmount = 0;
+      }
+
+      const dateCompact = getBusinessDate(now).replace(/-/g, "");
+      const seqRow = await db
+        .prepare(`SELECT COUNT(*) as cnt FROM transactions WHERE receipt_number LIKE ?`)
+        .bind(`INV-${dateCompact}-%`)
+        .first<{ cnt: number }>();
+      receiptNumber = `INV-${dateCompact}-${String((seqRow?.cnt ?? 0) + 1).padStart(4, "0")}`;
+    }
+
+    const batchStmts = [];
+
+    // If resuming a HOLD transaction, delete the old HOLD record inside same batch
+    if (d.holdTransactionId) {
+      const held = await db
+        .prepare(`SELECT id FROM transactions WHERE id = ? AND status = 'HOLD' AND shift_id = ?`)
+        .bind(d.holdTransactionId, openShift.id)
+        .first();
+      if (held) {
+        batchStmts.push(
+          db.prepare(`DELETE FROM transaction_items WHERE transaction_id = ?`).bind(d.holdTransactionId),
+          db.prepare(`DELETE FROM transactions WHERE id = ?`).bind(d.holdTransactionId)
+        );
+      }
+    }
+
+    batchStmts.push(
+      db
+        .prepare(
+          `INSERT INTO transactions (
+            id, branch_id, shift_id, cashier_id, receipt_number, idempotency_key,
+            status, subtotal_amount, total_discount_amount, total_amount,
+            print_count, is_offline_created, sync_status, completed_at, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'SYNCED', ?, ?, ?)`
+        )
+        .bind(
+          trxId,
+          user.branchId,
+          openShift.id,
+          user.id,
+          receiptNumber,
+          d.idempotencyKey,
+          d.mode === "COMPLETE" ? "COMPLETED" : "HOLD",
+          subtotalAmount,
+          totalDiscountAmount,
+          totalAmount,
+          d.mode === "COMPLETE" ? now : null,
+          now,
+          now
+        )
+    );
+
+    for (const ci of computedItems) {
+      batchStmts.push(
+        db
+          .prepare(
+            `INSERT INTO transaction_items (
+              id, transaction_id, product_id, product_name, sku, qty,
+              unit_price, discount_type, discount_value, discount_per_unit,
+              final_unit_price, line_total, refunded_qty
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`
+          )
+          .bind(
+            newId("tri"),
+            trxId,
+            ci.productId,
+            ci.name,
+            ci.sku,
+            ci.qty,
+            ci.unitPrice,
+            ci.discountType,
+            ci.discountValue,
+            ci.discountPerUnit,
+            ci.finalUnitPrice,
+            ci.lineTotal
+          )
+      );
+    }
+
+    let paymentRecord = null;
+    if (d.mode === "COMPLETE" && d.payment) {
+      const payId = newId("pay");
+      batchStmts.push(
+        db
+          .prepare(
+            `INSERT INTO payments (
+              id, transaction_id, method, amount, received_amount, change_amount, reference_number, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .bind(
+            payId,
+            trxId,
+            d.payment.method,
+            totalAmount,
+            receivedAmount,
+            changeAmount,
+            d.payment.referenceNumber?.trim() || null,
+            now
+          )
+      );
+      paymentRecord = {
+        id: payId,
+        method: d.payment.method,
+        amount: totalAmount,
+        received_amount: receivedAmount,
+        change_amount: changeAmount,
+        reference_number: d.payment.referenceNumber?.trim() || null,
       };
+    }
+
+    await db.batch(batchStmts);
+
+    const mutations = [];
+    if (d.mode === "COMPLETE") {
+      for (const ci of computedItems) {
+        mutations.push(
+          await applyStockMutation(db, {
+            branchId: user.branchId,
+            productId: ci.productId,
+            actorId: user.id,
+            movementType: "SALE",
+            qtyDelta: -ci.qty,
+            referenceType: "TRANSACTION",
+            referenceId: trxId,
+            note: `Penjualan ${receiptNumber}`,
+          })
+        );
+        await db
+          .prepare(`UPDATE products SET has_transactions = 1 WHERE id = ? AND has_transactions = 0`)
+          .bind(ci.productId)
+          .run();
+      }
+    }
+
+    await logAudit(db, {
+      branchId: user.branchId,
+      actorId: user.id,
+      action: d.mode === "COMPLETE" ? "TRANSACTION_COMPLETED" : "TRANSACTION_HELD",
+      entityType: "TRANSACTION",
+      entityId: trxId,
+      newValues: { receiptNumber, totalAmount, itemCount: computedItems.length },
     });
 
-    if (result.mutations.length > 0) {
-      broadcastStockMutations(user.branchId, "SALE", result.mutations);
+    const [savedTrx, savedItemsRes] = await Promise.all([
+      db.prepare(`SELECT * FROM transactions WHERE id = ?`).bind(trxId).first<Record<string, unknown>>(),
+      db.prepare(`SELECT * FROM transaction_items WHERE transaction_id = ?`).bind(trxId).all(),
+    ]);
+
+    if (mutations.length > 0) {
+      broadcastStockMutations(user.branchId, "SALE", mutations);
     }
 
     return NextResponse.json(
-      { transaction: result.transaction, deduplicated: result.deduplicated },
-      { status: result.deduplicated ? 200 : 201 }
+      {
+        transaction: {
+          ...savedTrx,
+          cashier_name: user.fullName,
+          items: savedItemsRes.results,
+          payment: paymentRecord,
+        },
+        deduplicated: false,
+      },
+      { status: 201 }
     );
   } catch (err) {
     const msg = err instanceof Error ? err.message : "";

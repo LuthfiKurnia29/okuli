@@ -20,7 +20,7 @@ export async function GET(req: NextRequest) {
   const supplierId = searchParams.get("supplierId");
   const poId = searchParams.get("purchaseOrderId");
 
-  const db = getDb();
+  const db = await getDb();
   const where = ["sc.branch_id = ?"];
   const params: string[] = [user.branchId];
   if (supplierId) {
@@ -32,7 +32,7 @@ export async function GET(req: NextRequest) {
     params.push(poId);
   }
 
-  const communications = db
+  const { results: communications } = await db
     .prepare(
       `SELECT sc.*, s.name as supplier_name, po.po_number, u.full_name as actor_name
        FROM supplier_communications sc
@@ -43,7 +43,8 @@ export async function GET(req: NextRequest) {
        ORDER BY sc.created_at DESC
        LIMIT 100`
     )
-    .all(...params);
+    .bind(...params)
+    .all();
 
   return NextResponse.json({ communications });
 }
@@ -97,27 +98,30 @@ export async function POST(req: NextRequest) {
     attachmentSize = file.size;
   }
 
-  const db = getDb();
+  const db = await getDb();
   const id = newId("com");
   const now = nowIso();
-  db.prepare(
-    `INSERT INTO supplier_communications (
-      id, branch_id, supplier_id, purchase_order_id, actor_id,
-      channel, content, attachment_name, attachment_path, attachment_size, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    id,
-    user.branchId,
-    supplierId,
-    purchaseOrderId || null,
-    user.id,
-    channel,
-    content,
-    attachmentName,
-    attachmentPath,
-    attachmentSize,
-    now
-  );
+  await db
+    .prepare(
+      `INSERT INTO supplier_communications (
+        id, branch_id, supplier_id, purchase_order_id, actor_id,
+        channel, content, attachment_name, attachment_path, attachment_size, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .bind(
+      id,
+      user.branchId,
+      supplierId,
+      purchaseOrderId || null,
+      user.id,
+      channel,
+      content,
+      attachmentName,
+      attachmentPath,
+      attachmentSize,
+      now
+    )
+    .run();
 
   return NextResponse.json({ id }, { status: 201 });
 }

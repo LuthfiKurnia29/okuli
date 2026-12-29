@@ -16,15 +16,15 @@
     "traces": {
       "enabled": true
     }
-  }
-  // Aktifkan binding di bawah setelah resource dibuat dan kode dimigrasi dari node:sqlite / node:fs:
-  // "d1_databases": [
-  //   {
-  //     "binding": "DB",
-  //     "database_name": "okuli-db",
-  //     "database_id": "<YOUR_D1_DATABASE_ID>"
-  //   }
-  // ],
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "okuli-db",
+      "database_id": "fe72e430-7a5e-43c9-a84a-82bbb99907e3"
+    }
+  ]
+  // Aktifkan binding R2 di bawah setelah bucket dibuat dan kode upload lampiran dimigrasi dari node:fs:
   // "r2_buckets": [
   //   {
   //     "binding": "UPLOADS",

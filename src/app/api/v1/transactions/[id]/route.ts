@@ -10,10 +10,11 @@ export async function DELETE(
   if (errorResponse || !user) return errorResponse;
 
   const { id } = await context.params;
-  const db = getDb();
-  const trx = db
+  const db = await getDb();
+  const trx = await db
     .prepare(`SELECT id, status, cashier_id FROM transactions WHERE id = ? AND branch_id = ?`)
-    .get(id, user.branchId) as { id: string; status: string; cashier_id: string } | undefined;
+    .bind(id, user.branchId)
+    .first<{ id: string; status: string; cashier_id: string }>();
 
   if (!trx) {
     return NextResponse.json({ error: "NOT_FOUND", message: "Transaksi tidak ditemukan" }, { status: 404 });
@@ -28,8 +29,10 @@ export async function DELETE(
     return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
   }
 
-  db.prepare(`DELETE FROM transaction_items WHERE transaction_id = ?`).run(id);
-  db.prepare(`DELETE FROM transactions WHERE id = ?`).run(id);
+  await db.batch([
+    db.prepare(`DELETE FROM transaction_items WHERE transaction_id = ?`).bind(id),
+    db.prepare(`DELETE FROM transactions WHERE id = ?`).bind(id),
+  ]);
   return NextResponse.json({ ok: true });
 }
 
@@ -41,21 +44,21 @@ export async function POST(
   if (errorResponse || !user) return errorResponse;
 
   const { id } = await context.params;
-  const db = getDb();
-  const trx = db
+  const db = await getDb();
+  const trx = await db
     .prepare(`SELECT id, print_count FROM transactions WHERE id = ? AND branch_id = ?`)
-    .get(id, user.branchId) as { id: string; print_count: number } | undefined;
+    .bind(id, user.branchId)
+    .first<{ id: string; print_count: number }>();
 
   if (!trx) {
     return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
   }
 
   const nextCount = trx.print_count + 1;
-  db.prepare(`UPDATE transactions SET print_count = ?, updated_at = ? WHERE id = ?`).run(
-    nextCount,
-    nowIso(),
-    id
-  );
+  await db
+    .prepare(`UPDATE transactions SET print_count = ?, updated_at = ? WHERE id = ?`)
+    .bind(nextCount, nowIso(), id)
+    .run();
 
   return NextResponse.json({ printCount: nextCount, isCopy: nextCount > 1 });
 }

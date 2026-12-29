@@ -6,15 +6,16 @@ export async function GET() {
   const { user, errorResponse } = await requireAuth(["OWNER", "KASIR"]);
   if (errorResponse || !user) return errorResponse;
 
-  const db = getDb();
-  const rows = db
+  const db = await getDb();
+  const { results: rows } = await db
     .prepare(
       `SELECT * FROM offline_transaction_conflicts
        WHERE branch_id = ?
        ORDER BY CASE WHEN status = 'PENDING_REVIEW' THEN 0 ELSE 1 END, created_at DESC
        LIMIT 50`
     )
-    .all(user.branchId);
+    .bind(user.branchId)
+    .all();
 
   return NextResponse.json({ conflicts: rows });
 }

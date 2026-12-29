@@ -6,8 +6,8 @@ export async function GET() {
   const { user, errorResponse } = await requireAuth(["OWNER"]);
   if (errorResponse || !user) return errorResponse;
 
-  const db = getDb();
-  const logs = db
+  const db = await getDb();
+  const { results: logs } = await db
     .prepare(
       `SELECT al.*, u.full_name as actor_name, u.role as actor_role
        FROM audit_logs al
@@ -16,7 +16,8 @@ export async function GET() {
        ORDER BY al.created_at DESC
        LIMIT 150`
     )
-    .all(user.branchId);
+    .bind(user.branchId)
+    .all();
 
   return NextResponse.json({ logs });
 }

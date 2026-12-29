@@ -16,8 +16,8 @@ export async function GET() {
   const { user, errorResponse } = await requireAuth(["OWNER"]);
   if (errorResponse || !user) return errorResponse;
 
-  const db = getDb();
-  const users = db
+  const db = await getDb();
+  const { results: users } = await db
     .prepare(
       `SELECT id, branch_id, username, full_name, role, is_active,
               failed_login_attempts, locked_until, last_login_at, created_at, updated_at
@@ -25,7 +25,8 @@ export async function GET() {
        WHERE branch_id = ? AND deleted_at IS NULL
        ORDER BY created_at ASC`
     )
-    .all(user.branchId);
+    .bind(user.branchId)
+    .all();
 
   return NextResponse.json({ users });
 }
@@ -43,10 +44,11 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const db = getDb();
-  const existing = db
+  const db = await getDb();
+  const existing = await db
     .prepare(`SELECT id FROM users WHERE LOWER(username) = LOWER(?)`)
-    .get(parsed.data.username.trim());
+    .bind(parsed.data.username.trim())
+    .first();
   if (existing) {
     return NextResponse.json(
       { error: "DUPLICATE_USERNAME", message: "Username sudah digunakan" },
@@ -58,22 +60,25 @@ export async function POST(req: NextRequest) {
   const now = nowIso();
   const hash = bcrypt.hashSync(parsed.data.password, 10);
 
-  db.prepare(
-    `INSERT INTO users (
-      id, branch_id, username, password_hash, full_name, role, is_active, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`
-  ).run(
-    id,
-    user.branchId,
-    parsed.data.username.trim(),
-    hash,
-    parsed.data.fullName.trim(),
-    parsed.data.role,
-    now,
-    now
-  );
+  await db
+    .prepare(
+      `INSERT INTO users (
+        id, branch_id, username, password_hash, full_name, role, is_active, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`
+    )
+    .bind(
+      id,
+      user.branchId,
+      parsed.data.username.trim(),
+      hash,
+      parsed.data.fullName.trim(),
+      parsed.data.role,
+      now,
+      now
+    )
+    .run();
 
-  logAudit(db, {
+  await logAudit(db, {
     branchId: user.branchId,
     actorId: user.id,
     action: "USER_CREATED",

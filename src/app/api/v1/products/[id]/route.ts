@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { requireAuth } from "@/lib/auth";
-import { getDb, nowIso, withImmediateTransaction } from "@/lib/db";
+import { getDb, nowIso } from "@/lib/db";
 import { logAudit } from "@/lib/audit";
 
 const updateProductSchema = z.object({
@@ -40,54 +40,58 @@ export async function PATCH(
   const d = parsed.data;
 
   try {
-    withImmediateTransaction((db) => {
-      const existing = db
-        .prepare(`SELECT * FROM products WHERE id = ? AND branch_id = ? AND deleted_at IS NULL`)
-        .get(id, user.branchId) as Record<string, unknown> | undefined;
+    const db = await getDb();
+    const existing = await db
+      .prepare(`SELECT * FROM products WHERE id = ? AND branch_id = ? AND deleted_at IS NULL`)
+      .bind(id, user.branchId)
+      .first<Record<string, unknown>>();
 
-      if (!existing) {
-        throw new Error("NOT_FOUND");
-      }
+    if (!existing) {
+      throw new Error("NOT_FOUND");
+    }
 
-      // PRD Section 3: Admin Gudang cannot change selling_price
-      if (
-        d.sellingPrice !== undefined &&
-        d.sellingPrice !== existing.selling_price &&
-        user.role !== "OWNER"
-      ) {
-        throw new Error("FORBIDDEN_PRICE_CHANGE");
-      }
+    // PRD Section 3: Admin Gudang cannot change selling_price
+    if (
+      d.sellingPrice !== undefined &&
+      d.sellingPrice !== existing.selling_price &&
+      user.role !== "OWNER"
+    ) {
+      throw new Error("FORBIDDEN_PRICE_CHANGE");
+    }
 
-      const nextSellingPrice = d.sellingPrice ?? (existing.selling_price as number);
-      const nextDiscountType =
-        d.discountType !== undefined ? d.discountType : (existing.discount_type as "PERCENT" | "AMOUNT" | null);
-      const nextDiscountValue =
-        d.discountValue !== undefined ? d.discountValue : (existing.discount_value as number);
+    const nextSellingPrice = d.sellingPrice ?? (existing.selling_price as number);
+    const nextDiscountType =
+      d.discountType !== undefined ? d.discountType : (existing.discount_type as "PERCENT" | "AMOUNT" | null);
+    const nextDiscountValue =
+      d.discountValue !== undefined ? d.discountValue : (existing.discount_value as number);
 
-      if (nextDiscountType === "PERCENT" && nextDiscountValue > 100) {
-        throw new Error("INVALID_DISCOUNT_PERCENT");
-      }
-      if (nextDiscountType === "AMOUNT" && nextDiscountValue > nextSellingPrice) {
-        throw new Error("INVALID_DISCOUNT_AMOUNT");
-      }
+    if (nextDiscountType === "PERCENT" && nextDiscountValue > 100) {
+      throw new Error("INVALID_DISCOUNT_PERCENT");
+    }
+    if (nextDiscountType === "AMOUNT" && nextDiscountValue > nextSellingPrice) {
+      throw new Error("INVALID_DISCOUNT_AMOUNT");
+    }
 
-      if (d.sku !== undefined && d.sku.trim().toLowerCase() !== String(existing.sku).toLowerCase()) {
-        const dupSku = db
-          .prepare(`SELECT id FROM products WHERE LOWER(sku) = LOWER(?) AND id != ?`)
-          .get(d.sku.trim(), id);
-        if (dupSku) throw new Error("DUPLICATE_SKU");
-      }
+    if (d.sku !== undefined && d.sku.trim().toLowerCase() !== String(existing.sku).toLowerCase()) {
+      const dupSku = await db
+        .prepare(`SELECT id FROM products WHERE LOWER(sku) = LOWER(?) AND id != ?`)
+        .bind(d.sku.trim(), id)
+        .first();
+      if (dupSku) throw new Error("DUPLICATE_SKU");
+    }
 
-      const nextBarcode = d.barcode === undefined ? existing.barcode : d.barcode?.trim() || null;
-      if (nextBarcode && nextBarcode !== existing.barcode) {
-        const dupBarcode = db
-          .prepare(`SELECT id FROM products WHERE barcode = ? AND id != ?`)
-          .get(nextBarcode, id);
-        if (dupBarcode) throw new Error("DUPLICATE_BARCODE");
-      }
+    const nextBarcode = d.barcode === undefined ? existing.barcode : d.barcode?.trim() || null;
+    if (nextBarcode && nextBarcode !== existing.barcode) {
+      const dupBarcode = await db
+        .prepare(`SELECT id FROM products WHERE barcode = ? AND id != ?`)
+        .bind(nextBarcode, id)
+        .first();
+      if (dupBarcode) throw new Error("DUPLICATE_BARCODE");
+    }
 
-      const now = nowIso();
-      db.prepare(
+    const now = nowIso();
+    await db
+      .prepare(
         `UPDATE products SET
           sku = ?,
           barcode = ?,
@@ -104,7 +108,8 @@ export async function PATCH(
           is_active = ?,
           updated_at = ?
         WHERE id = ?`
-      ).run(
+      )
+      .bind(
         d.sku !== undefined ? d.sku.trim() : existing.sku,
         nextBarcode as string | null,
         d.name !== undefined ? d.name.trim() : existing.name,
@@ -120,68 +125,68 @@ export async function PATCH(
         d.isActive !== undefined ? (d.isActive ? 1 : 0) : existing.is_active,
         now,
         id
-      );
+      )
+      .run();
 
-      // Log price or discount changes specifically (US-02 & US-15)
-      const priceChanged =
-        (d.sellingPrice !== undefined && d.sellingPrice !== existing.selling_price) ||
-        (d.purchasePrice !== undefined && d.purchasePrice !== existing.purchase_price);
-      const discountChanged =
-        (d.discountType !== undefined && d.discountType !== existing.discount_type) ||
-        (d.discountValue !== undefined && d.discountValue !== existing.discount_value) ||
-        (d.discountIsActive !== undefined && (d.discountIsActive ? 1 : 0) !== existing.discount_is_active);
+    // Log price or discount changes specifically (US-02 & US-15)
+    const priceChanged =
+      (d.sellingPrice !== undefined && d.sellingPrice !== existing.selling_price) ||
+      (d.purchasePrice !== undefined && d.purchasePrice !== existing.purchase_price);
+    const discountChanged =
+      (d.discountType !== undefined && d.discountType !== existing.discount_type) ||
+      (d.discountValue !== undefined && d.discountValue !== existing.discount_value) ||
+      (d.discountIsActive !== undefined && (d.discountIsActive ? 1 : 0) !== existing.discount_is_active);
 
-      if (priceChanged) {
-        logAudit(db, {
-          branchId: user.branchId,
-          actorId: user.id,
-          action: "PRODUCT_PRICE_UPDATED",
-          entityType: "PRODUCT",
-          entityId: id,
-          oldValues: {
-            purchasePrice: existing.purchase_price,
-            sellingPrice: existing.selling_price,
-          },
-          newValues: {
-            purchasePrice: d.purchasePrice ?? existing.purchase_price,
-            sellingPrice: nextSellingPrice,
-          },
-        });
-      }
+    if (priceChanged) {
+      await logAudit(db, {
+        branchId: user.branchId,
+        actorId: user.id,
+        action: "PRODUCT_PRICE_UPDATED",
+        entityType: "PRODUCT",
+        entityId: id,
+        oldValues: {
+          purchasePrice: existing.purchase_price,
+          sellingPrice: existing.selling_price,
+        },
+        newValues: {
+          purchasePrice: d.purchasePrice ?? existing.purchase_price,
+          sellingPrice: nextSellingPrice,
+        },
+      });
+    }
 
-      if (discountChanged) {
-        logAudit(db, {
-          branchId: user.branchId,
-          actorId: user.id,
-          action: "PRODUCT_DISCOUNT_UPDATED",
-          entityType: "PRODUCT",
-          entityId: id,
-          oldValues: {
-            discountType: existing.discount_type,
-            discountValue: existing.discount_value,
-            discountIsActive: Boolean(existing.discount_is_active),
-          },
-          newValues: {
-            discountType: nextDiscountType,
-            discountValue: nextDiscountValue,
-            discountIsActive:
-              d.discountIsActive !== undefined ? d.discountIsActive : Boolean(existing.discount_is_active),
-          },
-        });
-      }
+    if (discountChanged) {
+      await logAudit(db, {
+        branchId: user.branchId,
+        actorId: user.id,
+        action: "PRODUCT_DISCOUNT_UPDATED",
+        entityType: "PRODUCT",
+        entityId: id,
+        oldValues: {
+          discountType: existing.discount_type,
+          discountValue: existing.discount_value,
+          discountIsActive: Boolean(existing.discount_is_active),
+        },
+        newValues: {
+          discountType: nextDiscountType,
+          discountValue: nextDiscountValue,
+          discountIsActive:
+            d.discountIsActive !== undefined ? d.discountIsActive : Boolean(existing.discount_is_active),
+        },
+      });
+    }
 
-      if (!priceChanged && !discountChanged) {
-        logAudit(db, {
-          branchId: user.branchId,
-          actorId: user.id,
-          action: "PRODUCT_UPDATED",
-          entityType: "PRODUCT",
-          entityId: id,
-          oldValues: { name: existing.name, isActive: existing.is_active },
-          newValues: d,
-        });
-      }
-    });
+    if (!priceChanged && !discountChanged) {
+      await logAudit(db, {
+        branchId: user.branchId,
+        actorId: user.id,
+        action: "PRODUCT_UPDATED",
+        entityType: "PRODUCT",
+        entityId: id,
+        oldValues: { name: existing.name, isActive: existing.is_active },
+        newValues: d,
+      });
+    }
 
     return NextResponse.json({ ok: true });
   } catch (err) {
@@ -225,10 +230,11 @@ export async function DELETE(
   if (errorResponse || !user) return errorResponse;
 
   const { id } = await context.params;
-  const db = getDb();
-  const existing = db
+  const db = await getDb();
+  const existing = await db
     .prepare(`SELECT id, has_transactions, name FROM products WHERE id = ? AND branch_id = ? AND deleted_at IS NULL`)
-    .get(id, user.branchId) as { id: string; has_transactions: number; name: string } | undefined;
+    .bind(id, user.branchId)
+    .first<{ id: string; has_transactions: number; name: string }>();
 
   if (!existing) {
     return NextResponse.json({ error: "NOT_FOUND", message: "Produk tidak ditemukan" }, { status: 404 });
@@ -246,8 +252,11 @@ export async function DELETE(
   }
 
   const now = nowIso();
-  db.prepare(`UPDATE products SET deleted_at = ?, is_active = 0, updated_at = ? WHERE id = ?`).run(now, now, id);
-  logAudit(db, {
+  await db
+    .prepare(`UPDATE products SET deleted_at = ?, is_active = 0, updated_at = ? WHERE id = ?`)
+    .bind(now, now, id)
+    .run();
+  await logAudit(db, {
     branchId: user.branchId,
     actorId: user.id,
     action: "PRODUCT_DELETED",

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/auth";
-import { getDb, newId, nowIso, withImmediateTransaction } from "@/lib/db";
+import { getDb, newId, nowIso } from "@/lib/db";
 import { applyStockMutation, broadcastStockMutations } from "@/lib/inventory";
 import { logAudit } from "@/lib/audit";
 
@@ -62,15 +62,13 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const db = getDb();
-  const existingSkus = new Set(
-    (db.prepare(`SELECT LOWER(sku) as sku FROM products`).all() as Array<{ sku: string }>).map((r) => r.sku)
-  );
-  const existingBarcodes = new Set(
-    (
-      db.prepare(`SELECT barcode FROM products WHERE barcode IS NOT NULL`).all() as Array<{ barcode: string }>
-    ).map((r) => r.barcode)
-  );
+  const db = await getDb();
+  const [skusRes, barcodesRes] = await Promise.all([
+    db.prepare(`SELECT LOWER(sku) as sku FROM products`).all<{ sku: string }>(),
+    db.prepare(`SELECT barcode FROM products WHERE barcode IS NOT NULL`).all<{ barcode: string }>(),
+  ]);
+  const existingSkus = new Set(skusRes.results.map((r) => r.sku));
+  const existingBarcodes = new Set(barcodesRes.results.map((r) => r.barcode));
 
   const seenSkus = new Set<string>();
   const seenBarcodes = new Set<string>();
@@ -154,35 +152,39 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const mutations = withImmediateTransaction((txDb) => {
-    const now = nowIso();
-    const allMutations = [];
+  const now = nowIso();
+  const mutations = [];
 
-    for (const row of validRows) {
-      let cat = txDb
-        .prepare(`SELECT id FROM categories WHERE LOWER(name) = LOWER(?)`)
-        .get(row.category) as { id: string } | undefined;
-      if (!cat) {
-        const catId = newId("cat");
-        txDb
-          .prepare(`INSERT INTO categories (id, name, is_active, created_at, updated_at) VALUES (?, ?, 1, ?, ?)`)
-          .run(catId, row.category, now, now);
-        cat = { id: catId };
-      }
+  for (const row of validRows) {
+    let cat = await db
+      .prepare(`SELECT id FROM categories WHERE LOWER(name) = LOWER(?)`)
+      .bind(row.category)
+      .first<{ id: string }>();
+    if (!cat) {
+      const catId = newId("cat");
+      await db
+        .prepare(`INSERT INTO categories (id, name, is_active, created_at, updated_at) VALUES (?, ?, 1, ?, ?)`)
+        .bind(catId, row.category, now, now)
+        .run();
+      cat = { id: catId };
+    }
 
-      let unit = txDb
-        .prepare(`SELECT id FROM units WHERE LOWER(name) = LOWER(?)`)
-        .get(row.unit) as { id: string } | undefined;
-      if (!unit) {
-        const unitId = newId("unit");
-        txDb
-          .prepare(`INSERT INTO units (id, name, is_active, created_at, updated_at) VALUES (?, ?, 1, ?, ?)`)
-          .run(unitId, row.unit, now, now);
-        unit = { id: unitId };
-      }
+    let unit = await db
+      .prepare(`SELECT id FROM units WHERE LOWER(name) = LOWER(?)`)
+      .bind(row.unit)
+      .first<{ id: string }>();
+    if (!unit) {
+      const unitId = newId("unit");
+      await db
+        .prepare(`INSERT INTO units (id, name, is_active, created_at, updated_at) VALUES (?, ?, 1, ?, ?)`)
+        .bind(unitId, row.unit, now, now)
+        .run();
+      unit = { id: unitId };
+    }
 
-      const prodId = newId("prd");
-      txDb
+    const prodId = newId("prd");
+    await db.batch([
+      db
         .prepare(
           `INSERT INTO products (
             id, branch_id, category_id, unit_id, sku, barcode, name,
@@ -191,7 +193,7 @@ export async function POST(req: NextRequest) {
             is_active, has_transactions, created_at, updated_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, 0, 1, 0, ?, ?)`
         )
-        .run(
+        .bind(
           prodId,
           user.branchId,
           cat.id,
@@ -204,41 +206,38 @@ export async function POST(req: NextRequest) {
           row.minStock,
           now,
           now
-        );
-
-      txDb
+        ),
+      db
         .prepare(
           `INSERT INTO inventory_balances (id, branch_id, product_id, qty_on_hand, version, updated_at)
            VALUES (?, ?, ?, 0, 1, ?)`
         )
-        .run(newId("bal"), user.branchId, prodId, now);
+        .bind(newId("bal"), user.branchId, prodId, now),
+    ]);
 
-      if (row.initialStock > 0) {
-        allMutations.push(
-          applyStockMutation(txDb, {
-            branchId: user.branchId,
-            productId: prodId,
-            actorId: user.id,
-            movementType: "ADJUSTMENT",
-            qtyDelta: row.initialStock,
-            referenceType: "CSV_IMPORT",
-            referenceId: prodId,
-            note: "Impor CSV stok awal",
-          })
-        );
-      }
+    if (row.initialStock > 0) {
+      mutations.push(
+        await applyStockMutation(db, {
+          branchId: user.branchId,
+          productId: prodId,
+          actorId: user.id,
+          movementType: "ADJUSTMENT",
+          qtyDelta: row.initialStock,
+          referenceType: "CSV_IMPORT",
+          referenceId: prodId,
+          note: "Impor CSV stok awal",
+        })
+      );
     }
+  }
 
-    logAudit(txDb, {
-      branchId: user.branchId,
-      actorId: user.id,
-      action: "PRODUCTS_IMPORTED_CSV",
-      entityType: "PRODUCT",
-      entityId: "BATCH",
-      newValues: { importedCount: validRows.length, skippedErrorCount: invalidRows.length },
-    });
-
-    return allMutations;
+  await logAudit(db, {
+    branchId: user.branchId,
+    actorId: user.id,
+    action: "PRODUCTS_IMPORTED_CSV",
+    entityType: "PRODUCT",
+    entityId: "BATCH",
+    newValues: { importedCount: validRows.length, skippedErrorCount: invalidRows.length },
   });
 
   if (mutations.length > 0) {

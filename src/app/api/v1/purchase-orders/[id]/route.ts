@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import crypto from "node:crypto";
 import { requireAuth } from "@/lib/auth";
-import { nowIso, withImmediateTransaction } from "@/lib/db";
+import { getDb, nowIso } from "@/lib/db";
 import { logAudit } from "@/lib/audit";
 
 const actionSchema = z.object({
@@ -33,41 +33,44 @@ export async function PATCH(
   }
 
   try {
-    const result = withImmediateTransaction((db) => {
-      const po = db
-        .prepare(`SELECT * FROM purchase_orders WHERE id = ? AND branch_id = ?`)
-        .get(id, user.branchId) as
-        | { id: string; status: string; po_number: string; share_token_hash: string | null }
-        | undefined;
+    const db = await getDb();
+    const po = await db
+      .prepare(`SELECT * FROM purchase_orders WHERE id = ? AND branch_id = ?`)
+      .bind(id, user.branchId)
+      .first<{ id: string; status: string; po_number: string; share_token_hash: string | null }>();
 
-      if (!po) throw new Error("NOT_FOUND");
-      const now = nowIso();
+    if (!po) throw new Error("NOT_FOUND");
+    const now = nowIso();
 
-      if (d.action === "APPROVE") {
-        if (po.status !== "DRAFT") throw new Error("INVALID_STATUS");
-        db.prepare(
+    if (d.action === "APPROVE") {
+      if (po.status !== "DRAFT") throw new Error("INVALID_STATUS");
+      await db
+        .prepare(
           `UPDATE purchase_orders SET status = 'APPROVED', approved_by = ?, updated_at = ? WHERE id = ?`
-        ).run(user.id, now, id);
-        logAudit(db, {
-          branchId: user.branchId,
-          actorId: user.id,
-          action: "PO_APPROVED",
-          entityType: "PURCHASE_ORDER",
-          entityId: id,
-        });
-        return { status: "APPROVED" };
+        )
+        .bind(user.id, now, id)
+        .run();
+      await logAudit(db, {
+        branchId: user.branchId,
+        actorId: user.id,
+        action: "PO_APPROVED",
+        entityType: "PURCHASE_ORDER",
+        entityId: id,
+      });
+      return NextResponse.json({ status: "APPROVED" });
+    }
+
+    if (d.action === "SEND") {
+      if (po.status !== "APPROVED" && po.status !== "SENT") {
+        throw new Error("MUST_BE_APPROVED_FIRST");
       }
+      // design.md Decision #4: 7-day token
+      const rawToken = crypto.randomBytes(24).toString("hex");
+      const tokenHash = crypto.createHash("sha256").update(rawToken).digest("hex");
+      const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
 
-      if (d.action === "SEND") {
-        if (po.status !== "APPROVED" && po.status !== "SENT") {
-          throw new Error("MUST_BE_APPROVED_FIRST");
-        }
-        // design.md Decision #4: 7-day token
-        const rawToken = crypto.randomBytes(24).toString("hex");
-        const tokenHash = crypto.createHash("sha256").update(rawToken).digest("hex");
-        const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
-
-        db.prepare(
+      await db
+        .prepare(
           `UPDATE purchase_orders
            SET status = 'SENT',
                sent_via = ?,
@@ -77,42 +80,44 @@ export async function PATCH(
                share_token_revoked_at = NULL,
                updated_at = ?
            WHERE id = ?`
-        ).run(d.sentVia || "WHATSAPP", now, tokenHash, expiresAt, now, id);
+        )
+        .bind(d.sentVia || "WHATSAPP", now, tokenHash, expiresAt, now, id)
+        .run();
 
-        logAudit(db, {
-          branchId: user.branchId,
-          actorId: user.id,
-          action: "PO_SENT",
-          entityType: "PURCHASE_ORDER",
-          entityId: id,
-          newValues: { sentVia: d.sentVia || "WHATSAPP", expiresAt },
-        });
+      await logAudit(db, {
+        branchId: user.branchId,
+        actorId: user.id,
+        action: "PO_SENT",
+        entityType: "PURCHASE_ORDER",
+        entityId: id,
+        newValues: { sentVia: d.sentVia || "WHATSAPP", expiresAt },
+      });
 
-        return { status: "SENT", shareToken: rawToken, expiresAt };
-      }
+      return NextResponse.json({ status: "SENT", shareToken: rawToken, expiresAt });
+    }
 
-      if (d.action === "CANCEL") {
-        if (po.status === "COMPLETED") throw new Error("CANNOT_CANCEL_COMPLETED");
-        // design.md Decision #4: revoke share_token_revoked_at when CANCELLED
-        db.prepare(
+    if (d.action === "CANCEL") {
+      if (po.status === "COMPLETED") throw new Error("CANNOT_CANCEL_COMPLETED");
+      // design.md Decision #4: revoke share_token_revoked_at when CANCELLED
+      await db
+        .prepare(
           `UPDATE purchase_orders
            SET status = 'CANCELLED', share_token_revoked_at = ?, updated_at = ?
            WHERE id = ?`
-        ).run(now, now, id);
-        logAudit(db, {
-          branchId: user.branchId,
-          actorId: user.id,
-          action: "PO_CANCELLED",
-          entityType: "PURCHASE_ORDER",
-          entityId: id,
-        });
-        return { status: "CANCELLED" };
-      }
+        )
+        .bind(now, now, id)
+        .run();
+      await logAudit(db, {
+        branchId: user.branchId,
+        actorId: user.id,
+        action: "PO_CANCELLED",
+        entityType: "PURCHASE_ORDER",
+        entityId: id,
+      });
+      return NextResponse.json({ status: "CANCELLED" });
+    }
 
-      return {};
-    });
-
-    return NextResponse.json(result);
+    return NextResponse.json({});
   } catch (err) {
     const msg = err instanceof Error ? err.message : "";
     if (msg === "NOT_FOUND") return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });

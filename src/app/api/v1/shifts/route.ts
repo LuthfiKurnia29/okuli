@@ -11,9 +11,9 @@ export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const scope = searchParams.get("scope") || "mine";
 
-  const db = getDb();
+  const db = await getDb();
   if (scope === "all" && user.role === "OWNER") {
-    const shifts = db
+    const { results: shifts } = await db
       .prepare(
         `SELECT s.*, u.full_name as cashier_name
          FROM shifts s
@@ -22,47 +22,55 @@ export async function GET(req: NextRequest) {
          ORDER BY s.opened_at DESC
          LIMIT 50`
       )
-      .all(user.branchId);
+      .bind(user.branchId)
+      .all();
     return NextResponse.json({ shifts });
   }
 
-  const openShift = db
-    .prepare(
-      `SELECT id, branch_id, cashier_id, status, opening_cash, opened_at
-       FROM shifts
-       WHERE branch_id = ? AND cashier_id = ? AND status = 'OPEN'
-       ORDER BY opened_at DESC LIMIT 1`
-    )
-    .get(user.branchId, user.id) as
-    | {
+  const [openShift, recentShiftsRes] = await Promise.all([
+    db
+      .prepare(
+        `SELECT id, branch_id, cashier_id, status, opening_cash, opened_at
+         FROM shifts
+         WHERE branch_id = ? AND cashier_id = ? AND status = 'OPEN'
+         ORDER BY opened_at DESC LIMIT 1`
+      )
+      .bind(user.branchId, user.id)
+      .first<{
         id: string;
         branch_id: string;
         cashier_id: string;
         status: string;
         opening_cash: number;
         opened_at: string;
-      }
-    | undefined;
-
-  const recentShifts = db
-    .prepare(
-      `SELECT id, branch_id, cashier_id, status, opening_cash, expected_cash,
-              actual_cash, cash_variance, variance_note, opened_at, closed_at
-       FROM shifts
-       WHERE branch_id = ? AND cashier_id = ?
-       ORDER BY opened_at DESC
-       LIMIT 10`
-    )
-    .all(user.branchId, user.id);
+      }>(),
+    db
+      .prepare(
+        `SELECT id, branch_id, cashier_id, status, opening_cash, expected_cash,
+                actual_cash, cash_variance, variance_note, opened_at, closed_at
+         FROM shifts
+         WHERE branch_id = ? AND cashier_id = ?
+         ORDER BY opened_at DESC
+         LIMIT 10`
+      )
+      .bind(user.branchId, user.id)
+      .all(),
+  ]);
 
   let cashMovements: unknown[] = [];
   if (openShift) {
-    cashMovements = db
+    const movRes = await db
       .prepare(`SELECT id, type, amount, note, created_at FROM cash_movements WHERE shift_id = ? ORDER BY created_at DESC`)
-      .all(openShift.id);
+      .bind(openShift.id)
+      .all();
+    cashMovements = movRes.results;
   }
 
-  return NextResponse.json({ openShift: openShift ?? null, cashMovements, recentShifts });
+  return NextResponse.json({
+    openShift: openShift ?? null,
+    cashMovements,
+    recentShifts: recentShiftsRes.results,
+  });
 }
 
 const openShiftSchema = z.object({
@@ -82,10 +90,11 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const db = getDb();
-  const existingOpen = db
+  const db = await getDb();
+  const existingOpen = await db
     .prepare(`SELECT id FROM shifts WHERE branch_id = ? AND cashier_id = ? AND status = 'OPEN'`)
-    .get(user.branchId, user.id);
+    .bind(user.branchId, user.id)
+    .first();
 
   if (existingOpen) {
     return NextResponse.json(
@@ -96,13 +105,16 @@ export async function POST(req: NextRequest) {
 
   const id = newId("shf");
   const now = nowIso();
-  db.prepare(
-    `INSERT INTO shifts (
-      id, branch_id, cashier_id, status, opening_cash, opened_at, created_at, updated_at
-    ) VALUES (?, ?, ?, 'OPEN', ?, ?, ?, ?)`
-  ).run(id, user.branchId, user.id, parsed.data.openingCash, now, now, now);
+  await db
+    .prepare(
+      `INSERT INTO shifts (
+        id, branch_id, cashier_id, status, opening_cash, opened_at, created_at, updated_at
+      ) VALUES (?, ?, ?, 'OPEN', ?, ?, ?, ?)`
+    )
+    .bind(id, user.branchId, user.id, parsed.data.openingCash, now, now, now)
+    .run();
 
-  logAudit(db, {
+  await logAudit(db, {
     branchId: user.branchId,
     actorId: user.id,
     action: "SHIFT_OPENED",

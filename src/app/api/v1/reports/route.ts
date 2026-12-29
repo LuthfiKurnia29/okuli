@@ -13,7 +13,7 @@ export async function GET(req: NextRequest) {
   const categoryId = searchParams.get("categoryId") || "";
   const paymentMethod = searchParams.get("paymentMethod") || "";
 
-  const db = getDb();
+  const db = await getDb();
 
   // Kasir can only see their own shift summary
   const effectiveCashierId = user.role === "KASIR" ? user.id : cashierId;
@@ -41,7 +41,7 @@ export async function GET(req: NextRequest) {
     trxParams.push(categoryId);
   }
 
-  const transactions = db
+  const { results: transactions } = await db
     .prepare(
       `SELECT t.id, t.receipt_number, t.status, t.subtotal_amount, t.total_discount_amount,
               t.total_amount, t.completed_at, t.is_offline_created,
@@ -52,19 +52,20 @@ export async function GET(req: NextRequest) {
        WHERE ${trxWhere.join(" AND ")}
        ORDER BY t.completed_at DESC`
     )
-    .all(...trxParams) as Array<{
-    id: string;
-    receipt_number: string;
-    status: string;
-    subtotal_amount: number;
-    total_discount_amount: number;
-    total_amount: number;
-    completed_at: string;
-    is_offline_created: number;
-    cashier_name: string;
-    payment_method: string;
-    reference_number: string | null;
-  }>;
+    .bind(...trxParams)
+    .all<{
+      id: string;
+      receipt_number: string;
+      status: string;
+      subtotal_amount: number;
+      total_discount_amount: number;
+      total_amount: number;
+      completed_at: string;
+      is_offline_created: number;
+      cashier_name: string;
+      payment_method: string;
+      reference_number: string | null;
+    }>();
 
   // Approved refunds in range
   const refundWhere = [
@@ -83,7 +84,7 @@ export async function GET(req: NextRequest) {
     refundParams.push(paymentMethod);
   }
 
-  const approvedRefunds = db
+  const { results: approvedRefunds } = await db
     .prepare(
       `SELECT r.id, r.type, r.refund_method, r.total_refund_amount, r.business_date, r.reason,
               t.receipt_number
@@ -92,15 +93,16 @@ export async function GET(req: NextRequest) {
        WHERE ${refundWhere.join(" AND ")}
        ORDER BY r.approved_at DESC`
     )
-    .all(...refundParams) as Array<{
-    id: string;
-    type: string;
-    refund_method: string;
-    total_refund_amount: number;
-    business_date: string;
-    reason: string;
-    receipt_number: string;
-  }>;
+    .bind(...refundParams)
+    .all<{
+      id: string;
+      type: string;
+      refund_method: string;
+      total_refund_amount: number;
+      business_date: string;
+      reason: string;
+      receipt_number: string;
+    }>();
 
   const grossSales = transactions.reduce((s, t) => s + t.total_amount, 0);
   const totalRefunds = approvedRefunds.reduce((s, r) => s + r.total_refund_amount, 0);
@@ -123,7 +125,7 @@ export async function GET(req: NextRequest) {
     bestParams.push(effectiveCashierId);
   }
 
-  const bestSellers = db
+  const { results: bestSellers } = await db
     .prepare(
       `SELECT ti.product_id, ti.product_name, ti.sku,
               SUM(ti.qty - ti.refunded_qty) as net_qty,
@@ -137,10 +139,11 @@ export async function GET(req: NextRequest) {
        ORDER BY net_qty DESC
        LIMIT 10`
     )
-    .all(...bestParams);
+    .bind(...bestParams)
+    .all();
 
   // Low stock products
-  const lowStockProducts = db
+  const { results: lowStockProducts } = await db
     .prepare(
       `SELECT p.id, p.sku, p.name, p.min_stock, p.purchase_price, p.default_supplier_id,
               s.name as supplier_name, COALESCE(ib.qty_on_hand, 0) as qty_on_hand
@@ -151,7 +154,8 @@ export async function GET(req: NextRequest) {
          AND COALESCE(ib.qty_on_hand, 0) <= p.min_stock
        ORDER BY (COALESCE(ib.qty_on_hand, 0) - p.min_stock) ASC`
     )
-    .all(user.branchId);
+    .bind(user.branchId)
+    .all();
 
   // Closed shifts with cash variance
   const shiftWhere = [
@@ -164,7 +168,7 @@ export async function GET(req: NextRequest) {
     shiftWhere.push("s.cashier_id = ?");
     shiftParams.push(effectiveCashierId);
   }
-  const shifts = db
+  const { results: shifts } = await db
     .prepare(
       `SELECT s.*, u.full_name as cashier_name
        FROM shifts s
@@ -172,7 +176,8 @@ export async function GET(req: NextRequest) {
        WHERE ${shiftWhere.join(" AND ")}
        ORDER BY s.opened_at DESC`
     )
-    .all(...shiftParams);
+    .bind(...shiftParams)
+    .all();
 
   return NextResponse.json({
     summary: {

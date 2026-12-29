@@ -25,27 +25,26 @@ export async function POST(req: NextRequest) {
     }
 
     const { username, password } = parsed.data;
-    const db = getDb();
-    const user = db
+    const db = await getDb();
+    const user = await db
       .prepare(
         `SELECT id, branch_id, username, password_hash, full_name, role,
                 is_active, failed_login_attempts, locked_until, deleted_at
          FROM users WHERE LOWER(username) = LOWER(?)`
       )
-      .get(username.trim()) as
-      | {
-          id: string;
-          branch_id: string;
-          username: string;
-          password_hash: string;
-          full_name: string;
-          role: UserRole;
-          is_active: number;
-          failed_login_attempts: number;
-          locked_until: string | null;
-          deleted_at: string | null;
-        }
-      | undefined;
+      .bind(username.trim())
+      .first<{
+        id: string;
+        branch_id: string;
+        username: string;
+        password_hash: string;
+        full_name: string;
+        role: UserRole;
+        is_active: number;
+        failed_login_attempts: number;
+        locked_until: string | null;
+        deleted_at: string | null;
+      }>();
 
     if (!user || user.deleted_at !== null) {
       return NextResponse.json(
@@ -87,9 +86,12 @@ export async function POST(req: NextRequest) {
         ? new Date(now.getTime() + LOCK_MINUTES * 60 * 1000).toISOString()
         : null;
 
-      db.prepare(
-        `UPDATE users SET failed_login_attempts = ?, locked_until = ?, updated_at = ? WHERE id = ?`
-      ).run(nextAttempts, lockedUntil, nowIso(), user.id);
+      await db
+        .prepare(
+          `UPDATE users SET failed_login_attempts = ?, locked_until = ?, updated_at = ? WHERE id = ?`
+        )
+        .bind(nextAttempts, lockedUntil, nowIso(), user.id)
+        .run();
 
       if (shouldLock) {
         return NextResponse.json(
@@ -111,11 +113,14 @@ export async function POST(req: NextRequest) {
     }
 
     const ts = nowIso();
-    db.prepare(
-      `UPDATE users SET failed_login_attempts = 0, locked_until = NULL, last_login_at = ?, updated_at = ? WHERE id = ?`
-    ).run(ts, ts, user.id);
+    await db
+      .prepare(
+        `UPDATE users SET failed_login_attempts = 0, locked_until = NULL, last_login_at = ?, updated_at = ? WHERE id = ?`
+      )
+      .bind(ts, ts, user.id)
+      .run();
 
-    logAudit(db, {
+    await logAudit(db, {
       branchId: user.branch_id,
       actorId: user.id,
       action: "USER_LOGIN",
