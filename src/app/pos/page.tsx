@@ -531,26 +531,7 @@ function PosWorkspace({
         {/* Left: Scanner + Search + Product Grid */}
         <div className="lg:col-span-7 space-y-4">
           <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3 shadow-xs">
-            <form onSubmit={handleBarcodeSubmit} className="flex gap-2">
-              <div className="relative flex-1">
-                <Barcode className="h-4 w-4 text-indigo-600 absolute left-3 top-3" />
-                <input
-                  ref={barcodeRef}
-                  type="text"
-                  value={barcodeInput}
-                  onChange={(e) => setBarcodeInput(e.target.value)}
-                  placeholder="Scan barcode atau ketik SKU lalu tekan Enter..."
-                  autoFocus
-                  className="w-full pl-9 pr-3 py-2 rounded-lg border border-indigo-300 bg-indigo-50/30 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                />
-              </div>
-              <button
-                type="submit"
-                className="px-4 py-2 rounded-lg bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 cursor-pointer"
-              >
-                Tambah
-              </button>
-            </form>
+
 
             <div className="flex flex-col sm:flex-row gap-2">
               <div className="relative flex-1">
@@ -588,11 +569,10 @@ function PosWorkspace({
                   type="button"
                   disabled={outOfStock}
                   onClick={() => addProductToCart(p)}
-                  className={`text-left p-3.5 rounded-xl border transition-all flex flex-col justify-between min-h-[120px] ${
-                    outOfStock
+                  className={`text-left p-3.5 rounded-xl border transition-all flex flex-col justify-between min-h-[120px] ${outOfStock
                       ? "bg-slate-100 border-slate-200 opacity-60 cursor-not-allowed"
                       : "bg-white border-slate-200 hover:border-indigo-400 hover:shadow-sm cursor-pointer active:scale-[0.99]"
-                  }`}
+                    }`}
                 >
                   <div>
                     <div className="flex items-start justify-between gap-1">
@@ -618,13 +598,12 @@ function PosWorkspace({
                       <div className="font-bold text-sm text-indigo-700">{formatRupiah(p.final_price)}</div>
                     </div>
                     <span
-                      className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${
-                        outOfStock
+                      className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${outOfStock
                           ? "bg-rose-100 text-rose-700"
                           : lowStock
-                          ? "bg-amber-100 text-amber-800"
-                          : "bg-emerald-50 text-emerald-700"
-                      }`}
+                            ? "bg-amber-100 text-amber-800"
+                            : "bg-emerald-50 text-emerald-700"
+                        }`}
                     >
                       Stok: {p.qty_on_hand}
                     </span>
@@ -743,11 +722,10 @@ function PosWorkspace({
               <button
                 type="button"
                 onClick={() => setPaymentMethod("CASH")}
-                className={`py-2 px-2 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${
-                  paymentMethod === "CASH"
+                className={`py-2 px-2 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${paymentMethod === "CASH"
                     ? "bg-indigo-600 text-white border-indigo-600"
                     : "bg-white text-slate-700 border-slate-300"
-                }`}
+                  }`}
               >
                 <Banknote className="h-4 w-4" /> Tunai
               </button>
@@ -755,11 +733,10 @@ function PosWorkspace({
                 type="button"
                 disabled={!isOnline}
                 onClick={() => setPaymentMethod("QRIS")}
-                className={`py-2 px-2 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 ${
-                  paymentMethod === "QRIS"
+                className={`py-2 px-2 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 ${paymentMethod === "QRIS"
                     ? "bg-indigo-600 text-white border-indigo-600"
                     : "bg-white text-slate-700 border-slate-300"
-                }`}
+                  }`}
               >
                 <QrCode className="h-4 w-4" /> QRIS
               </button>
@@ -767,11 +744,10 @@ function PosWorkspace({
                 type="button"
                 disabled={!isOnline}
                 onClick={() => setPaymentMethod("CARD")}
-                className={`py-2 px-2 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 ${
-                  paymentMethod === "CARD"
+                className={`py-2 px-2 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 ${paymentMethod === "CARD"
                     ? "bg-indigo-600 text-white border-indigo-600"
                     : "bg-white text-slate-700 border-slate-300"
-                }`}
+                  }`}
               >
                 <CreditCard className="h-4 w-4" /> Kartu
               </button>
@@ -810,9 +786,8 @@ function PosWorkspace({
                 <div className="flex justify-between items-center p-3 rounded-xl bg-white border border-slate-200">
                   <span className="text-xs font-bold text-slate-600 uppercase">Kembalian</span>
                   <span
-                    className={`text-2xl font-extrabold ${
-                      changeAmount >= 0 ? "text-emerald-700" : "text-rose-600"
-                    }`}
+                    className={`text-2xl font-extrabold ${changeAmount >= 0 ? "text-emerald-700" : "text-rose-600"
+                      }`}
                   >
                     {formatRupiah(changeAmount)}
                   </span>
@@ -843,8 +818,8 @@ function PosWorkspace({
               {submitting
                 ? "Menyimpan Transaksi..."
                 : isOnline
-                ? "Bayar & Cetak Struk"
-                : "Simpan Tunai (Mode Offline)"}
+                  ? "Bayar & Cetak Struk"
+                  : "Simpan Tunai (Mode Offline)"}
             </button>
           </div>
         </div>
@@ -1024,7 +999,7 @@ function PosWorkspace({
 }
 
 export default function PosPage() {
-  const handlerRef = useRef<(evt: StockSSEPayload) => void>(() => {});
+  const handlerRef = useRef<(evt: StockSSEPayload) => void>(() => { });
   return (
     <AppShell onStockEvent={(evt) => handlerRef.current(evt)}>
       {({ user, isOnline }) => (

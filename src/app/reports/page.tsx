@@ -1,9 +1,14 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Download, Filter, BarChart3 } from "lucide-react";
+import { Download, FileSpreadsheet, FileText, Filter, BarChart3, Loader2 } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { formatDateTime, formatRupiah, SessionUser } from "@/lib/client";
+import {
+  exportReportToExcel,
+  exportReportToPdf,
+  ReportData,
+} from "@/lib/report-export";
 
 function todayJakarta(): string {
   return new Intl.DateTimeFormat("en-CA", {
@@ -14,79 +19,26 @@ function todayJakarta(): string {
   }).format(new Date());
 }
 
-interface DailyRecapRow {
-  date: string;
-  transactionCount: number;
-  cashSales: number;
-  qrisSales: number;
-  cardSales: number;
-  grossSales: number;
-  cashIn: number;
-  totalIncome: number;
-  cashOut: number;
-  totalRefunds: number;
-  totalExpense: number;
-  netBalance: number;
-  status: "BERJALAN" | "TERTUTUP_OTOMATIS";
-}
+const PAYMENT_METHOD_LABEL: Record<string, string> = {
+  CASH: "Tunai",
+  QRIS: "QRIS",
+  CARD: "Kartu",
+};
 
-interface ReportResponse {
-  summary: {
-    grossSales: number;
-    totalRefunds: number;
-    netSales: number;
-    totalIncome: number;
-    totalExpense: number;
-    netBalance: number;
-    transactionCount: number;
-    refundCount: number;
-    lowStockCount: number;
-  };
-  dailyRecap: DailyRecapRow[];
-  transactions: Array<{
-    id: string;
-    receipt_number: string;
-    status: string;
-    subtotal_amount: number;
-    total_discount_amount: number;
-    total_amount: number;
-    completed_at: string;
-    cashier_name: string;
-    payment_method: string;
-    reference_number: string | null;
-  }>;
-  bestSellers: Array<{
-    product_id: string;
-    product_name: string;
-    sku: string;
-    net_qty: number;
-    net_revenue: number;
-  }>;
-  shifts: Array<{
-    id: string;
-    cashier_name: string;
-    status: string;
-    opening_cash: number;
-    expected_cash: number | null;
-    actual_cash: number | null;
-    cash_variance: number | null;
-    variance_note: string | null;
-    opened_at: string;
-  }>;
-}
-
-function ReportsContent({ user }: { user: SessionUser }) {
+function ReportsContent({ user, branchName }: { user: SessionUser; branchName: string }) {
   const [startDate, setStartDate] = useState(todayJakarta());
   const [endDate, setEndDate] = useState(todayJakarta());
   const [cashierId, setCashierId] = useState("");
   const [categoryId, setCategoryId] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("");
+  const [exportingType, setExportingType] = useState<"excel" | "pdf" | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   const [meta, setMeta] = useState<{
     categories: Array<{ id: string; name: string }>;
     cashiers: Array<{ id: string; full_name: string }>;
   }>({ categories: [], cashiers: [] });
-  const [report, setReport] = useState<ReportResponse | null>(null);
+  const [report, setReport] = useState<ReportData | null>(null);
 
   const load = useCallback(async () => {
     const params = new URLSearchParams({ startDate, endDate });
@@ -131,21 +83,105 @@ function ReportsContent({ user }: { user: SessionUser }) {
     URL.revokeObjectURL(url);
   }
 
+  function getExportContext() {
+    const selectedCashier =
+      user.role === "KASIR"
+        ? user.fullName
+        : meta.cashiers.find((c) => c.id === cashierId)?.full_name || "Semua Kasir";
+    const selectedCategory =
+      meta.categories.find((c) => c.id === categoryId)?.name || "Semua Kategori";
+    const selectedPayment = paymentMethod
+      ? PAYMENT_METHOD_LABEL[paymentMethod] || paymentMethod
+      : "Semua Metode Bayar";
+
+    return {
+      startDate,
+      endDate,
+      cashierLabel: selectedCashier,
+      categoryLabel: selectedCategory,
+      paymentMethodLabel: selectedPayment,
+      printedBy: user.fullName,
+      branchName,
+    };
+  }
+
+  async function handleExportExcel() {
+    if (!report || exportingType) return;
+    setExportError(null);
+    setExportingType("excel");
+    try {
+      await exportReportToExcel(report, getExportContext());
+    } catch (err) {
+      console.error("Gagal membuat laporan Excel:", err);
+      setExportError("Gagal membuat file Excel. Silakan coba lagi.");
+    } finally {
+      setExportingType(null);
+    }
+  }
+
+  async function handleExportPdf() {
+    if (!report || exportingType) return;
+    setExportError(null);
+    setExportingType("pdf");
+    try {
+      await exportReportToPdf(report, getExportContext());
+    } catch (err) {
+      console.error("Gagal membuat laporan PDF:", err);
+      setExportError("Gagal membuat file PDF. Silakan coba lagi.");
+    } finally {
+      setExportingType(null);
+    }
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Laporan Penjualan, Stok &amp; Kas</h1>
-          <p className="text-sm text-slate-500">Rekonsiliasi omzet, produk terlaris, selisih kas shift, dan ekspor CSV.</p>
+          <p className="text-sm text-slate-500">
+            Rekonsiliasi omzet, produk terlaris, selisih kas shift, serta ekspor PDF, Excel, dan CSV.
+          </p>
         </div>
-        <button
-          onClick={exportCsv}
-          disabled={!report}
-          className="px-4 py-2 rounded-lg bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 inline-flex items-center gap-2 cursor-pointer"
-        >
-          <Download className="h-4 w-4" /> Ekspor CSV
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={handleExportPdf}
+            disabled={!report || exportingType !== null}
+            className="px-3.5 py-2 rounded-lg bg-rose-600 text-white text-sm font-semibold hover:bg-rose-700 disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2 cursor-pointer"
+          >
+            {exportingType === "pdf" ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <FileText className="h-4 w-4" />
+            )}
+            Download PDF
+          </button>
+          <button
+            onClick={handleExportExcel}
+            disabled={!report || exportingType !== null}
+            className="px-3.5 py-2 rounded-lg bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2 cursor-pointer"
+          >
+            {exportingType === "excel" ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <FileSpreadsheet className="h-4 w-4" />
+            )}
+            Download Excel
+          </button>
+          <button
+            onClick={exportCsv}
+            disabled={!report || exportingType !== null}
+            className="px-3.5 py-2 rounded-lg bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2 cursor-pointer"
+          >
+            <Download className="h-4 w-4" /> Ekspor CSV
+          </button>
+        </div>
       </div>
+
+      {exportError && (
+        <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm text-rose-800">
+          {exportError}
+        </div>
+      )}
 
       {/* Filters */}
       <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-xs">
@@ -395,5 +431,9 @@ function ReportsContent({ user }: { user: SessionUser }) {
 }
 
 export default function ReportsPage() {
-  return <AppShell>{({ user }) => <ReportsContent user={user} />}</AppShell>;
+  return (
+    <AppShell>
+      {({ user, branchName }) => <ReportsContent user={user} branchName={branchName} />}
+    </AppShell>
+  );
 }

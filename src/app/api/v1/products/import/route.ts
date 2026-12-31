@@ -63,22 +63,15 @@ export async function POST(req: NextRequest) {
   }
 
   const db = await getDb();
-  const [skusRes, barcodesRes] = await Promise.all([
-    db.prepare(`SELECT LOWER(sku) as sku FROM products`).all<{ sku: string }>(),
-    db.prepare(`SELECT barcode FROM products WHERE barcode IS NOT NULL`).all<{ barcode: string }>(),
-  ]);
+  const skusRes = await db.prepare(`SELECT LOWER(sku) as sku FROM products`).all<{ sku: string }>();
   const existingSkus = new Set(skusRes.results.map((r) => r.sku));
-  const existingBarcodes = new Set(barcodesRes.results.map((r) => r.barcode));
 
   const seenSkus = new Set<string>();
-  const seenBarcodes = new Set<string>();
   const parsedRows: ParsedImportRow[] = [];
 
   for (let i = 1; i < lines.length; i++) {
     const cols = parseCsvLine(lines[i]);
     const [
-      sku = "",
-      barcodeRaw = "",
       name = "",
       category = "",
       unit = "",
@@ -89,29 +82,26 @@ export async function POST(req: NextRequest) {
     ] = cols;
 
     const errors: string[] = [];
-    const barcode = barcodeRaw.trim() || null;
     const purchasePrice = Number(purchaseRaw);
     const sellingPrice = Number(sellingRaw);
     const minStock = Number(minStockRaw || 0);
     const initialStock = Number(initialStockRaw || 0);
 
-    if (!sku) errors.push("SKU wajib diisi");
     if (!name) errors.push("Nama produk wajib diisi");
     if (!category) errors.push("Kategori wajib diisi");
     if (!unit) errors.push("Satuan wajib diisi");
 
-    if (sku) {
-      const lowerSku = sku.toLowerCase();
-      if (existingSkus.has(lowerSku)) errors.push("SKU sudah terdaftar di database");
-      if (seenSkus.has(lowerSku)) errors.push("SKU duplikat di file CSV");
-      seenSkus.add(lowerSku);
+    let generatedSku = "";
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const candidate = `SKU-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+      const lower = candidate.toLowerCase();
+      if (!existingSkus.has(lower) && !seenSkus.has(lower)) {
+        generatedSku = candidate;
+        seenSkus.add(lower);
+        break;
+      }
     }
-
-    if (barcode) {
-      if (existingBarcodes.has(barcode)) errors.push("Barcode sudah terdaftar di database");
-      if (seenBarcodes.has(barcode)) errors.push("Barcode duplikat di file CSV");
-      seenBarcodes.add(barcode);
-    }
+    if (!generatedSku) errors.push("Gagal membuat SKU otomatis");
 
     if (!Number.isInteger(purchasePrice) || purchasePrice < 0) errors.push("Harga beli harus bilangan bulat >= 0");
     if (!Number.isInteger(sellingPrice) || sellingPrice < 0) errors.push("Harga jual harus bilangan bulat >= 0");
@@ -120,8 +110,8 @@ export async function POST(req: NextRequest) {
 
     parsedRows.push({
       rowNumber: i + 1,
-      sku,
-      barcode,
+      sku: generatedSku,
+      barcode: null,
       name,
       category,
       unit,

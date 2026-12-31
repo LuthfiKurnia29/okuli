@@ -33,8 +33,6 @@ function ProductsContent({ user }: { user: SessionUser }) {
   const [showForm, setShowForm] = useState(false);
 
   // Form fields
-  const [sku, setSku] = useState("");
-  const [barcode, setBarcode] = useState("");
   const [name, setName] = useState("");
   const [categoryId, setCategoryId] = useState("");
   const [unitId, setUnitId] = useState("");
@@ -50,12 +48,11 @@ function ProductsContent({ user }: { user: SessionUser }) {
   // CSV Import state
   const [showImport, setShowImport] = useState(false);
   const [csvText, setCsvText] = useState(
-    "sku,barcode,name,category,unit,purchase_price,selling_price,min_stock,initial_stock\nSKU-101,899100100101,Gula Pasir 1kg,Sembako,Kg,14000,17500,10,25"
+    "name,category,unit,purchase_price,selling_price,min_stock,initial_stock\nGula Pasir 1kg,Sembako,Kg,14000,17500,10,25"
   );
   const [previewRows, setPreviewRows] = useState<
     Array<{
       rowNumber: number;
-      sku: string;
       name: string;
       sellingPrice: number;
       errors: string[];
@@ -89,8 +86,6 @@ function ProductsContent({ user }: { user: SessionUser }) {
 
   function openNew() {
     setEditing(null);
-    setSku("");
-    setBarcode("");
     setName("");
     setCategoryId(meta.categories[0]?.id || "");
     setUnitId(meta.units[0]?.id || "");
@@ -108,8 +103,6 @@ function ProductsContent({ user }: { user: SessionUser }) {
 
   function openEdit(p: ProductDTO) {
     setEditing(p);
-    setSku(p.sku);
-    setBarcode(p.barcode || "");
     setName(p.name);
     setCategoryId(p.category_id);
     setUnitId(p.unit_id);
@@ -130,8 +123,6 @@ function ProductsContent({ user }: { user: SessionUser }) {
     setSuccess("");
 
     const payload = {
-      sku,
-      barcode: barcode.trim() || null,
       name,
       categoryId,
       unitId,
@@ -222,7 +213,7 @@ function ProductsContent({ user }: { user: SessionUser }) {
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Produk &amp; Diskon per Item</h1>
           <p className="text-sm text-slate-500">
-            Master SKU, barcode, harga, dan pengaturan diskon manual per produk.
+            Master produk, harga, dan pengaturan diskon manual per produk.
           </p>
         </div>
         {canManage && (
@@ -263,7 +254,7 @@ function ProductsContent({ user }: { user: SessionUser }) {
             type="text"
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="Cari nama produk, SKU, atau barcode..."
+            placeholder="Cari nama produk..."
             className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
           />
         </div>
@@ -274,7 +265,6 @@ function ProductsContent({ user }: { user: SessionUser }) {
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-50 text-xs text-slate-600 uppercase">
               <tr>
-                <th className="px-4 py-3">SKU / Barcode</th>
                 <th className="px-4 py-3">Nama Produk</th>
                 <th className="px-4 py-3">Kategori</th>
                 <th className="px-4 py-3 text-right">Harga Beli</th>
@@ -288,17 +278,13 @@ function ProductsContent({ user }: { user: SessionUser }) {
             <tbody className="divide-y divide-slate-100">
               {loading ? (
                 <tr>
-                  <td colSpan={9} className="p-8 text-center text-slate-500">
+                  <td colSpan={canManage ? 8 : 7} className="p-8 text-center text-slate-500">
                     Memuat data produk...
                   </td>
                 </tr>
               ) : (
                 products.map((p) => (
                   <tr key={p.id} className="hover:bg-slate-50">
-                    <td className="px-4 py-3">
-                      <div className="font-mono text-xs font-bold text-slate-900">{p.sku}</div>
-                      <div className="font-mono text-[11px] text-slate-400">{p.barcode || "-"}</div>
-                    </td>
                     <td className="px-4 py-3">
                       <div className="font-semibold text-slate-900">{p.name}</div>
                       <div className="text-xs text-slate-500">{p.supplier_name || "Tanpa supplier default"}</div>
@@ -376,23 +362,6 @@ function ProductsContent({ user }: { user: SessionUser }) {
               {editing ? `Edit Produk: ${editing.name}` : "Tambah Produk Baru"}
             </h2>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">SKU (Unik)</label>
-                <input
-                  value={sku}
-                  onChange={(e) => setSku(e.target.value)}
-                  required
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Barcode</label>
-                <input
-                  value={barcode}
-                  onChange={(e) => setBarcode(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
-                />
-              </div>
               <div className="sm:col-span-2">
                 <label className="block text-xs font-semibold text-slate-700 mb-1">Nama Produk</label>
                 <input
@@ -560,7 +529,7 @@ function ProductsContent({ user }: { user: SessionUser }) {
           <div className="bg-white rounded-2xl max-w-2xl w-full p-6 space-y-4 shadow-xl max-h-[90vh] overflow-y-auto">
             <h2 className="font-bold text-lg text-slate-900">Impor Produk dari CSV</h2>
             <p className="text-xs text-slate-500">
-              Format kolom: <code>sku,barcode,name,category,unit,purchase_price,selling_price,min_stock,initial_stock</code>
+              Format kolom: <code>name,category,unit,purchase_price,selling_price,min_stock,initial_stock</code>
             </p>
             <textarea
               value={csvText}
@@ -574,8 +543,8 @@ function ProductsContent({ user }: { user: SessionUser }) {
                   <thead className="bg-slate-50">
                     <tr>
                       <th className="px-3 py-2">Baris</th>
-                      <th className="px-3 py-2">SKU</th>
                       <th className="px-3 py-2">Nama</th>
+                      <th className="px-3 py-2">Harga Jual</th>
                       <th className="px-3 py-2">Status</th>
                     </tr>
                   </thead>
@@ -583,8 +552,8 @@ function ProductsContent({ user }: { user: SessionUser }) {
                     {previewRows.map((r) => (
                       <tr key={r.rowNumber}>
                         <td className="px-3 py-2">{r.rowNumber}</td>
-                        <td className="px-3 py-2 font-mono">{r.sku}</td>
                         <td className="px-3 py-2">{r.name}</td>
+                        <td className="px-3 py-2">{formatRupiah(r.sellingPrice)}</td>
                         <td className="px-3 py-2">
                           {r.errors.length === 0 ? (
                             <span className="text-emerald-700 font-semibold">Valid</span>

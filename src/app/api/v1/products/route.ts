@@ -106,7 +106,7 @@ export async function GET(req: NextRequest) {
 }
 
 const createProductSchema = z.object({
-  sku: z.string().min(1).max(50),
+  sku: z.string().max(50).optional().nullable(),
   barcode: z.string().max(64).optional().nullable(),
   name: z.string().min(1).max(150),
   categoryId: z.string().min(1),
@@ -165,12 +165,30 @@ export async function POST(req: NextRequest) {
 
   try {
     const db = await getDb();
-    const dupSku = await db
-      .prepare(`SELECT id FROM products WHERE LOWER(sku) = LOWER(?)`)
-      .bind(d.sku.trim())
-      .first();
-    if (dupSku) {
-      throw new Error("DUPLICATE_SKU");
+    let finalSku = d.sku?.trim() || "";
+    if (finalSku) {
+      const dupSku = await db
+        .prepare(`SELECT id FROM products WHERE LOWER(sku) = LOWER(?)`)
+        .bind(finalSku)
+        .first();
+      if (dupSku) {
+        throw new Error("DUPLICATE_SKU");
+      }
+    } else {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const candidate = `SKU-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+        const dup = await db
+          .prepare(`SELECT id FROM products WHERE LOWER(sku) = LOWER(?)`)
+          .bind(candidate)
+          .first();
+        if (!dup) {
+          finalSku = candidate;
+          break;
+        }
+      }
+      if (!finalSku) {
+        throw new Error("SKU_GENERATION_FAILED");
+      }
     }
     if (barcode) {
       const dupBarcode = await db
@@ -200,7 +218,7 @@ export async function POST(req: NextRequest) {
           d.categoryId,
           d.unitId,
           d.defaultSupplierId || null,
-          d.sku.trim(),
+          finalSku,
           barcode,
           d.name.trim(),
           d.purchasePrice,
@@ -242,7 +260,7 @@ export async function POST(req: NextRequest) {
       action: "PRODUCT_CREATED",
       entityType: "PRODUCT",
       entityId: id,
-      newValues: d,
+      newValues: { ...d, sku: finalSku, barcode },
     });
 
     if (mutations.length > 0) {

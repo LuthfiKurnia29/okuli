@@ -53,7 +53,7 @@ export function AppShell({
   children,
   onStockEvent,
 }: {
-  children: (ctx: { user: SessionUser; isOnline: boolean; sseConnected: boolean }) => React.ReactNode;
+  children: (ctx: { user: SessionUser; isOnline: boolean; sseConnected: boolean; branchName: string }) => React.ReactNode;
   onStockEvent?: (evt: StockSSEPayload) => void;
 }) {
   const pathname = usePathname();
@@ -285,7 +285,7 @@ export function AppShell({
           </div>
         )}
         <div className="p-4 sm:p-6 max-w-7xl mx-auto">
-          {children({ user, isOnline, sseConnected })}
+          {children({ user, isOnline, sseConnected, branchName })}
         </div>
       </main>
     </div>
